@@ -181,22 +181,22 @@ class _ReleaseTourState extends State<ReleaseTour> {
   static const releasePages = [
     (
       'Sin Rial $_appVersionName',
-      'Tu balance vuelve a ocupar todo el ancho. Menús más uniformes y transiciones suaves al navegar y crear cuentas.',
+      'Los cambios de pestaña evitan superponer textos. Las pantallas se deslizan de forma continua y conservan su posición al regresar.',
       CupertinoIcons.sparkles,
     ),
     (
-      'Cada cuenta, su banco',
-      'Venezuela y OKX estrenan diseños más fieles. Las cuentas usan la identidad de su banco; las tarjetas de crédito tienen su propia sección y conservan los diseños personalizables.',
+      'Balances de borde a borde',
+      'Desliza entre bolívares y dólares sin el recorte lateral. La tarjeta de crédito del inicio conserva su tamaño compacto.',
       CupertinoIcons.creditcard,
     ),
     (
-      'Movimientos más cómodos',
-      'El reloj de Android permite elegir la hora o escribirla con teclado numérico. Los botones y el guardado se adaptan mejor cuando el teclado está abierto.',
-      CupertinoIcons.clock,
+      'Detalles más cómodos',
+      'Los botones de las tarjetas tienen más espacio. En pantallas pequeñas, las acciones largas se acomodan en una columna.',
+      CupertinoIcons.info_circle,
     ),
     (
       'UVC al día',
-      'El IDI se revisa al abrir o desbloquear la app para actualizar tus tarjetas indexadas. Sin conexión, se conserva el último valor confirmado y su fecha.',
+      'El UVC se consulta junto con el BCV, automáticamente y al actualizar. La carga usa la misma animación de la app y conserva el último valor válido si falla la conexión.',
       CupertinoIcons.tray_arrow_down,
     ),
   ];

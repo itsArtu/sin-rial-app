@@ -72,6 +72,9 @@ object NativeJsonStore {
             store.transaction {
                 if (expectedRevision != null && expectedRevision != store.uiRevision()) throw StaleStateException()
                 val stored = store.readMain()
+                if (stored.optLong("creditIndexLastAttemptMillis") > slim.optLong("creditIndexLastAttemptMillis")) {
+                    CreditIndexPolicy.mergeFields(slim, stored)
+                }
                 if (stored.optLong("rateLastAttemptMillis") > slim.optLong("rateLastAttemptMillis")) {
                     for (key in rateKeys.filterNot { it.contains("usdt", ignoreCase = true) })
                         if (stored.has(key)) slim.put(key, stored.get(key))
@@ -95,6 +98,14 @@ object NativeJsonStore {
         updateMain(context) { main ->
             if (rates.optLong("rateLastAttemptMillis") >= main.optLong("rateLastAttemptMillis")) {
                 for (key in rateKeys) if (rates.has(key)) main.put(key, rates.get(key))
+            }
+        }
+    }
+
+    @Synchronized fun updateCreditIndexFields(context: Context, quotes: JSONObject) {
+        updateMain(context) { main ->
+            if (quotes.optLong("creditIndexLastAttemptMillis") >= main.optLong("creditIndexLastAttemptMillis")) {
+                CreditIndexPolicy.mergeFields(main, quotes)
             }
         }
     }

@@ -247,6 +247,7 @@ BankCardDesign? resolveCardDesign(Map<String, dynamic> account) {
 }
 
 String cardDesignLabel(String id, String provider, bool credit) {
+  if (id == 'auto' && credit) return 'Automático';
   if (id == 'plain') return 'Clásica';
   if (id == 'generic' && credit) return 'Por franquicia';
   for (final d in designsForBank(provider, credit: credit)) {
@@ -281,7 +282,9 @@ class CardDesignPicker extends StatelessWidget {
       actions: [
         ModernSheetAction(
           title: 'Automático',
-          subtitle: shortProviderName(provider),
+          subtitle: credit
+              ? 'Según marca y categoría'
+              : shortProviderName(provider),
           icon: CupertinoIcons.sparkles,
           selected:
               value == 'auto' ||
@@ -408,10 +411,14 @@ class BankCardFace extends StatelessWidget {
     required this.account,
     required this.app,
     this.compact = false,
+    this.showCompactTerms = true,
   });
   final Map<String, dynamic> account;
   final _RialAppState app;
   final bool compact;
+
+  /// Home retains the short summary; the wallet keeps statement details.
+  final bool showCompactTerms;
 
   @override
   Widget build(BuildContext context) {
@@ -427,8 +434,6 @@ class BankCardFace extends StatelessWidget {
     final ink = light ? const Color(0xFF202629) : const Color(0xFFF8FAFC);
     final currency = account['currency']?.toString() ?? 'VES';
     final last = account['lastFour']?.toString() ?? '';
-    final holder = account['cardholderName']?.toString().trim() ?? '';
-    final balance = numberValue(account['balance']);
     final partner = design?.partner.isNotEmpty == true;
     final labelStyle = TextStyle(
       color: ink.withValues(alpha: .85),
@@ -451,7 +456,8 @@ class BankCardFace extends StatelessWidget {
                 colors: colors,
               ),
             ),
-            child: CustomPaint(
+            child: BankCardArtwork(
+              design: design?.id ?? 'generic',
               painter: franchise
                   ? _CreditNetworkPattern(network, tier, ink)
                   : _BankCardPattern(design.id, ink),
@@ -477,7 +483,9 @@ class BankCardFace extends StatelessWidget {
                                   child: Align(
                                     alignment: Alignment.centerLeft,
                                     child: Text(
-                                      accountPrimaryName(account),
+                                      shortProviderName(
+                                        account['provider']?.toString() ?? '',
+                                      ),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -531,7 +539,36 @@ class BankCardFace extends StatelessWidget {
                               ),
                             ),
                           ),
+                          const SizedBox(height: 4),
+                          FractionallySizedBox(
+                            widthFactor: design?.id == 'venezuela' ? .68 : 1,
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'Deuda ${app.secureMoney(creditDebt(account), currency)}',
+                                key: ValueKey(
+                                  'credit-face-debt-${account['id']}',
+                                ),
+                                style: labelStyle.copyWith(
+                                  backgroundColor: design?.id == 'venezuela'
+                                      ? const Color(0xFFC4C4C4)
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ),
                           const SizedBox(height: 14),
+                          if (showCompactTerms) ...[
+                            _CreditCardTerms(
+                              account: account,
+                              app: app,
+                              ink: ink,
+                              clearBackground: design?.id == 'venezuela',
+                            ),
+                            const SizedBox(height: 12),
+                          ],
                           Row(
                             children: [
                               Expanded(
@@ -551,7 +588,7 @@ class BankCardFace extends StatelessWidget {
                                     ),
                                   ),
                                 )
-                              else if (design?.id != 'venezuela')
+                              else
                                 SizedBox(
                                   width: 48,
                                   height: 26,
@@ -571,228 +608,12 @@ class BankCardFace extends StatelessWidget {
                         ],
                       ),
                     )
-                  : design?.id == 'venezuela'
-                  ? _VenezuelaCreditContent(
+                  : _CreditCardContent(
                       account: account,
                       app: app,
+                      design: design,
                       ink: ink,
-                    )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final scaled = MediaQuery.textScalerOf(context)
-                            .scale(1);
-                        return ConstrainedBox(
-                          key: const ValueKey('bank-card-face'),
-                          constraints: BoxConstraints(
-                            minHeight: math.max(
-                              constraints.maxWidth / 1.586,
-                              220 * scaled,
-                            ),
-                            maxWidth: 600,
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(18),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    LogoBadge(
-                                      provider:
-                                          account['provider']?.toString() ?? '',
-                                      kind: account['kind']?.toString(),
-                                      theme: app.theme,
-                                      size: 26,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        accountPrimaryName(account),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: ink,
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    if (partner)
-                                      CardPartnerMark(
-                                        design: design!.id,
-                                        ink: ink,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: [
-                                    Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _CardChip(
-                                              ink: ink,
-                                              silver: network == 'mastercard',
-                                            ),
-                                            const SizedBox(width: 8),
-                                            _CardContactless(ink: ink),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          network == 'mastercard'
-                                              ? tier.toLowerCase()
-                                              : tier,
-                                          style: TextStyle(
-                                            color: ink,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(width: 18),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text('Disponible', style: labelStyle),
-                                          const SizedBox(height: 2),
-                                          FittedBox(
-                                            fit: BoxFit.scaleDown,
-                                            alignment: Alignment.centerLeft,
-                                            child: Text(
-                                              app.secureMoney(
-                                                creditAvailable(account),
-                                                currency,
-                                              ),
-                                              style: TextStyle(
-                                                color: ink,
-                                                fontSize: 30,
-                                                fontWeight: FontWeight.w700,
-                                                fontFeatures: const [
-                                                  ui.FontFeature.tabularFigures(),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            balance > 0
-                                                ? 'Saldo a favor ${app.secureMoney(balance, currency)}'
-                                                : 'Deuda ${app.secureMoney(creditDebt(account), currency)}',
-                                            style: labelStyle,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 18),
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            last.isNotEmpty
-                                                ? '•••• $last'
-                                                : 'credit',
-                                            style: labelStyle,
-                                          ),
-                                          if (holder.isNotEmpty) ...[
-                                            const SizedBox(height: 3),
-                                            Text(
-                                              holder,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: ink,
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    if (franchise && network == 'visa')
-                                      Container(
-                                        width: 72,
-                                        constraints: const BoxConstraints(
-                                          minHeight: 52,
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              ink.withValues(alpha: .04),
-                                              ink.withValues(alpha: .16),
-                                            ],
-                                          ),
-                                        ),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            SizedBox(
-                                              height: 26,
-                                              child: CardNetworkMark(
-                                                network: network,
-                                                onDark: !light,
-                                              ),
-                                            ),
-                                            Container(
-                                              width: 50,
-                                              height: .7,
-                                              color: ink.withValues(alpha: .5),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              tier == 'Standard'
-                                                  ? 'Classic'
-                                                  : tier,
-                                              style: TextStyle(
-                                                color: ink,
-                                                fontSize: 10,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      )
-                                    else
-                                      CardNetworkMark(
-                                        network:
-                                            network == 'mastercard' &&
-                                                tier == 'Black'
-                                            ? 'mastercard-black'
-                                            : network,
-                                        onDark: !light,
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
+                      light: light,
                     ),
             ),
           ),
@@ -802,146 +623,300 @@ class BankCardFace extends StatelessWidget {
   }
 }
 
-/// Keep financial text on the clear left side of the bank's ribbon artwork.
-class _VenezuelaCreditContent extends StatelessWidget {
-  const _VenezuelaCreditContent({
+/// A single measured layout keeps every bank the same size at a given width
+/// and text scale. Brand art stays behind the same financial information.
+class _CreditCardContent extends StatelessWidget {
+  const _CreditCardContent({
     required this.account,
     required this.app,
+    required this.design,
     required this.ink,
+    required this.light,
   });
   final Map<String, dynamic> account;
   final _RialAppState app;
+  final BankCardDesign? design;
   final Color ink;
+  final bool light;
 
   @override
   Widget build(BuildContext context) {
     final currency = account['currency']?.toString() ?? 'VES';
     final last = account['lastFour']?.toString() ?? '';
     final holder = account['cardholderName']?.toString().trim() ?? '';
+    final network = account['cardNetwork']?.toString() ?? 'visa';
+    final venezuela = design?.id == 'venezuela';
+    final headerInk = venezuela ? CupertinoColors.white : ink;
     final labelStyle = TextStyle(
-      color: ink.withValues(alpha: .85),
-      fontSize: 12,
+      color: ink.withValues(alpha: .84),
+      fontSize: 11,
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Leave room for the ribbon's slanted edge at every text baseline.
-        final clearWidth = constraints.maxWidth * .68 - 18;
-        return ConstrainedBox(
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final height = math.max(
+          constraints.maxWidth / 1.586,
+          248 + (scale - 1) * 190,
+        );
+        return SizedBox(
           key: const ValueKey('bank-card-face'),
-          constraints: BoxConstraints(minHeight: constraints.maxWidth / 1.586),
+          height: height,
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(16),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: clearWidth,
+                  height: 34 * scale,
                   child: Row(
                     children: [
                       LogoBadge(
                         provider: account['provider']?.toString() ?? '',
                         kind: 'credit',
                         theme: app.theme,
-                        size: 26,
+                        size: 28,
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 9),
                       Expanded(
                         child: Text(
-                          accountPrimaryName(account),
+                          shortProviderName(
+                            account['provider']?.toString() ?? '',
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: CupertinoColors.white,
+                          style: TextStyle(
+                            color: headerInk,
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 22),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _CardChip(ink: ink),
-                    const SizedBox(width: 10),
-                    const _CardContactless(ink: CupertinoColors.white),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  key: const ValueKey('venezuela-credit-clear-content'),
-                  width: clearWidth,
-                  padding: const EdgeInsets.all(9),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFC4C4C4),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Disponible', style: labelStyle),
-                      const SizedBox(height: 2),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          app.secureMoney(creditAvailable(account), currency),
-                          style: TextStyle(
-                            color: ink,
-                            fontSize: 30,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: const [
-                              ui.FontFeature.tabularFigures(),
-                            ],
-                          ),
+                      const SizedBox(width: 10),
+                      Text(
+                        last.isEmpty ? '••••' : '•••• $last',
+                        style: TextStyle(
+                          color: headerInk,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        numberValue(account['balance']) > 0
-                            ? 'Saldo a favor ${app.secureMoney(numberValue(account['balance']), currency)}'
-                            : 'Deuda ${app.secureMoney(creditDebt(account), currency)}',
-                        style: labelStyle,
-                      ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 18),
+                const Spacer(),
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _CardChip(
+                              ink: ink,
+                              silver: network == 'mastercard',
+                            ),
+                            const SizedBox(width: 8),
+                            _CardContactless(
+                              ink: venezuela ? CupertinoColors.white : ink,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          creditTier(account),
+                          style: TextStyle(color: ink, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            last.isEmpty ? creditTier(account) : '•••• $last',
-                            style: labelStyle,
-                          ),
-                          if (holder.isNotEmpty)
-                            Text(
-                              holder,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: ink,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                      child: Container(
+                        key: venezuela
+                            ? const ValueKey('venezuela-credit-clear-content')
+                            : null,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: venezuela ? const Color(0xFFC4C4C4) : null,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Disponible', style: labelStyle),
+                            const SizedBox(height: 3),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                app.secureMoney(
+                                  creditAvailable(account),
+                                  currency,
+                                ),
+                                key: ValueKey(
+                                  'credit-face-available-${account['id']}',
+                                ),
+                                style: TextStyle(
+                                  color: ink,
+                                  fontSize: 27,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: const [
+                                    ui.FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             ),
-                        ],
+                            const SizedBox(height: 4),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                numberValue(account['balance']) > 0
+                                    ? 'A favor ${app.secureMoney(numberValue(account['balance']), currency)}'
+                                    : 'Deuda ${app.secureMoney(creditDebt(account), currency)}',
+                                key: ValueKey(
+                                  'credit-face-debt-${account['id']}',
+                                ),
+                                style: labelStyle,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
+                ),
+                const Spacer(),
+                _CreditCardTerms(
+                  account: account,
+                  app: app,
+                  ink: ink,
+                  clearBackground: venezuela,
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: math.max(28, 20 * scale),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          holder,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: labelStyle,
+                        ),
+                      ),
+                      if (design?.partner.isNotEmpty == true) ...[
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 64,
+                          child: FittedBox(
+                            child: CardPartnerMark(
+                              design: design!.id,
+                              ink: ink,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 48,
+                        child: FittedBox(
+                          child: CardNetworkMark(
+                            network:
+                                network == 'mastercard' &&
+                                    creditTier(account) == 'Black'
+                                ? 'mastercard-black'
+                                : network,
+                            onDark: !light,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _CreditCardTerms extends StatelessWidget {
+  const _CreditCardTerms({
+    required this.account,
+    required this.app,
+    required this.ink,
+    this.clearBackground = false,
+  });
+  final Map<String, dynamic> account;
+  final _RialAppState app;
+  final Color ink;
+  final bool clearBackground;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget item(String label, String value, String key) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(color: ink.withValues(alpha: .78), fontSize: 10),
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              key: ValueKey('credit-face-$key-${account['id']}'),
+              style: TextStyle(
+                color: ink,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    String day(String field) => numberValue(account[field]) > 0
+        ? 'Día ${numberValue(account[field]).toInt()}'
+        : '—';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: clearBackground
+            ? const Color(0xFFC4C4C4)
+            : ink.withValues(alpha: .065),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Row(
+        children: [
+          item(
+            'Pago mínimo',
+            app.secureMoney(
+              math.min(
+                creditDebt(account),
+                numberValue(account['creditMinimumDue']),
+              ),
+              account['currency']?.toString() ?? 'VES',
+            ),
+            'minimum',
+          ),
+          const SizedBox(width: 8),
+          item('Corte', day('cutDay'), 'cut'),
+          const SizedBox(width: 8),
+          item('Pago', day('dueDay'), 'due'),
+        ],
+      ),
     );
   }
 }
@@ -1182,6 +1157,105 @@ Path _bancamigaMark() {
   return mark;
 }
 
+// Keep brand artwork as its original asset instead of approximating the logo.
+class BankCardArtwork extends StatelessWidget {
+  const BankCardArtwork({
+    super.key,
+    required this.design,
+    required this.painter,
+    required this.child,
+  });
+  final String design;
+  final CustomPainter painter;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    painter: painter,
+    child: Stack(
+      children: [
+        if (design == 'wally')
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Align(
+                alignment: const Alignment(.78, .08),
+                child: FractionallySizedBox(
+                  widthFactor: .38,
+                  heightFactor: .68,
+                  child: Semantics(
+                    image: true,
+                    label: 'Logo oficial de Wally',
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      child: ClipRect(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: .39,
+                          child: Image.asset(
+                            'assets/logos/wally_official_wordmark.png',
+                            width: 550,
+                            height: 211,
+                            cacheWidth: 550,
+                            excludeFromSemantics: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (design == 'bancaribe')
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Align(
+                alignment: const Alignment(.82, -.08),
+                child: FractionallySizedBox(
+                  widthFactor: .45,
+                  heightFactor: .70,
+                  child: Opacity(
+                    opacity: .26,
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      // Display the symbol from Bancaribe's unmodified,
+                      // transparent official wordmark, without a badge shape.
+                      child: SizedBox(
+                        width: 340,
+                        height: 425,
+                        child: ClipRect(
+                          child: Stack(
+                            children: [
+                              Positioned(
+                                left: -1249,
+                                top: -152,
+                                width: 1747,
+                                height: 728,
+                                child: Image.asset(
+                                  'assets/logos/bancaribe_official_wordmark.png',
+                                  key: const ValueKey(
+                                    'bancaribe-official-artwork',
+                                  ),
+                                  cacheWidth: 1747,
+                                  semanticLabel: 'Logo de Bancaribe',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        child,
+      ],
+    ),
+  );
+}
+
 // Fixed brand motifs are cached by RepaintBoundary; they never animate per frame.
 class _BankCardPattern extends CustomPainter {
   const _BankCardPattern(this.design, this.ink);
@@ -1261,28 +1335,8 @@ class _BankCardPattern extends CustomPainter {
           );
         }
       case 'bancaribe':
-        canvas.save();
-        canvas.translate(w * .73, h * .60);
-        for (var i = 0; i < 4; i++) {
-          canvas.rotate(math.pi / 2);
-          final path = Path()
-            ..moveTo(6, 6)
-            ..lineTo(h * .29, 6)
-            ..lineTo(6, h * .36)
-            ..close();
-          canvas.drawPath(
-            path.shift(const Offset(1.5, 1.5)),
-            Paint()..color = const Color(0xFF005D6B).withValues(alpha: .35),
-          );
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = ink.withValues(alpha: .13)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.2,
-          );
-        }
-        canvas.restore();
+        // The verified bank asset is rendered by BankCardArtwork.
+        break;
       case 'venezolano':
       case 'tesoro':
       case 'banplus':
@@ -1403,43 +1457,8 @@ class _BankCardPattern extends CustomPainter {
         }
         canvas.restore();
       case 'wally':
-        canvas.save();
-        canvas.translate(w * .61, h * .34);
-        canvas.scale(w * .31, h * .46);
-        polygon(const [
-          Offset(0, .34),
-          Offset(.18, .10),
-          Offset(.27, .10),
-          Offset(.5, .36),
-          Offset(.73, .10),
-          Offset(.82, .10),
-          Offset(1, .34),
-          Offset(1, .43),
-          Offset(.59, .90),
-          Offset(.5, .90),
-          Offset(.41, .90),
-          Offset(0, .43),
-        ], const Color(0xFFFFA800));
-        polygon(const [
-          Offset(.18, .10),
-          Offset(.27, .10),
-          Offset(.69, .58),
-          Offset(.69, .67),
-          Offset(.50, .90),
-          Offset(.41, .90),
-          Offset(0, .43),
-          Offset(0, .34),
-        ], const Color(0xFFFF9400));
-        polygon(const [
-          Offset(.39, .10),
-          Offset(.48, .10),
-          Offset(.88, .57),
-          Offset(.59, .90),
-          Offset(.50, .90),
-          Offset(.20, .56),
-          Offset(.20, .47),
-        ], const Color(0xFFFFAB00));
-        canvas.restore();
+        // The original brand asset is rendered by BankCardArtwork.
+        break;
       case 'okx':
         final shadow = Paint()
           ..color = const Color(0xFF000000).withValues(alpha: .60)

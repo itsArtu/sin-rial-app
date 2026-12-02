@@ -11,7 +11,13 @@ extension _MovementComposer on _MovementEditorState {
       if (isCreditCard(widget.app.accountById(id))) debtId = '';
       resetDollarFee();
       keypadBuffer = null;
-      if (targetId == id) targetId = firstAccountId(except: id);
+      receivedFocused = false;
+      final target = widget.app.accountById(targetId);
+      if (targetId == id ||
+          target == null ||
+          !canSelectMovementAccount(target, sourceId: id)) {
+        targetId = firstAccountId(except: id);
+      }
       if (debtId.isNotEmpty) {
         applyDebtDefaults(debtId, overwriteAmount: !amountEdited);
       }
@@ -122,15 +128,13 @@ extension _MovementComposer on _MovementEditorState {
         ? 'Hoy'
         : formatDate(parsed);
 
-    Widget descriptionInput({bool narrow = false}) => CupertinoTextField(
+    Widget descriptionInput() => CupertinoTextField(
+      key: const ValueKey('composer-description'),
       controller: desc,
       focusNode: descriptionFocus,
-      placeholder: narrow ? 'Nota' : 'Descripción',
+      placeholder: 'Descripción',
       onChanged: inferCategory,
-      padding: EdgeInsets.symmetric(
-        horizontal: narrow ? 10 : 18,
-        vertical: roomy ? 16 : 12,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: 18, vertical: roomy ? 16 : 12),
       style: TextStyle(
         color: t.ink,
         fontSize: roomy ? 16 : 15,
@@ -146,6 +150,7 @@ extension _MovementComposer on _MovementEditorState {
         borderRadius: BorderRadius.circular(RialSurface.radius),
         border: Border.all(color: t.border),
       ),
+      keyboardType: TextInputType.text,
       textInputAction: TextInputAction.done,
       onSubmitted: (_) => descriptionFocus.unfocus(),
     );
@@ -206,7 +211,11 @@ extension _MovementComposer on _MovementEditorState {
       theme: t,
       controller: received ? receivedAmount : amount,
       currency: received ? targetCurrency : currency,
-      label: received
+      label: transfer && isCreditCard(source)
+          ? (received
+                ? 'Monto recibido en la cuenta'
+                : 'Monto cargado a la tarjeta')
+          : received
           ? (targetCurrency == 'USD'
                 ? 'Monto que llegó en dólares'
                 : 'Monto recibido en bolívares')
@@ -412,7 +421,9 @@ extension _MovementComposer on _MovementEditorState {
                           moneyInput(received: true)
                         else
                           Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            padding: EdgeInsets.symmetric(
+                              vertical: compact ? 0 : 4,
+                            ),
                             child: Column(
                               children: [
                                 Text(
@@ -465,7 +476,10 @@ extension _MovementComposer on _MovementEditorState {
                             ),
                           ),
                       ],
-                      if (!transfer || !compact) descriptionInput(),
+                      // Keep one editing surface in the same parent. Moving it
+                      // into the compact controls grid when Android opens the
+                      // keyboard disposes EditableText and closes the IME.
+                      descriptionInput(),
                       if (!transfer && descriptionFocus.hasFocus)
                         learnedSuggestionButton(),
                       SizedBox(
@@ -478,11 +492,6 @@ extension _MovementComposer on _MovementEditorState {
                       LayoutBuilder(
                         builder: (context, constraints) {
                           final controls = <Widget>[
-                            if (compact && transfer)
-                              material.Tooltip(
-                                message: 'Descripción',
-                                child: descriptionInput(narrow: true),
-                              ),
                             OptionField(
                               key: const ValueKey('composer-date'),
                               theme: t,
@@ -914,7 +923,7 @@ class ComposerAmount extends StatelessWidget {
   final ValueChanged<String> onChanged;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.symmetric(vertical: compact ? 2 : 8),
+    padding: EdgeInsets.symmetric(vertical: compact ? 0 : 8),
     child: Column(
       children: [
         Text(

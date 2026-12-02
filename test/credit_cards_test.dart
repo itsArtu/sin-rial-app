@@ -427,9 +427,11 @@ void main() {
       tester.view.physicalSize = size;
       tester.platformDispatcher.textScaleFactorTestValue = 1.3;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      // Existing USD cards remain editable; new registrations are Bs only.
+      app.saveAccount(card());
       app.pushPage(
         tester.element(find.byType(HomePage)),
-        (_) => CreditCardEditor(app: app),
+        (_) => CreditCardEditor(app: app, cardId: 'credit'),
       );
       await tester.pumpAndSettle();
       final dynamic editor = tester.state(find.byType(CreditCardEditor));

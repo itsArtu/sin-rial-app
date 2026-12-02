@@ -5,15 +5,12 @@ Future<void> showQuickActionMenu(
   required _RialAppState app,
   List<ModernSheetAction> actions = const [],
   bool debtsOnly = false,
-}) {
-  return showGeneralDialog<void>(
-    context: context,
+}) async {
+  final route = RawDialogRoute<void>(
     barrierDismissible: true,
     barrierLabel: 'Cerrar acciones',
     barrierColor: CupertinoColors.black.withValues(alpha: .35),
-    transitionDuration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 240),
+    transitionDuration: RialMotion.duration(context, RialMotion.navigation),
     transitionBuilder: softSheetTransition,
     pageBuilder: (dialog, _, __) => SafeArea(
       child: Align(
@@ -25,25 +22,31 @@ Future<void> showQuickActionMenu(
             actions: actions,
             debtsOnly: debtsOnly,
             onOpenDebt: (flow) {
-              Navigator.of(dialog).pop();
-              app.pushPage(
-                context,
-                (_) => DebtEditorPage(
-                  app: app,
-                  initialFlow: flow,
-                  initialKind: flow == 'lent' || flow == 'credit_sale'
-                      ? 'receivable'
-                      : 'payable',
-                  initialParty: flow == 'financing' ? 'Cashea' : 'Alguien',
-                  initialInstallments: flow == 'financing',
-                ),
-              );
+              dismissMenuThen(dialog, () {
+                if (!context.mounted) return;
+                app.pushPage(
+                  context,
+                  (_) => DebtEditorPage(
+                    app: app,
+                    initialFlow: flow,
+                    initialKind: flow == 'lent' || flow == 'credit_sale'
+                        ? 'receivable'
+                        : 'payable',
+                    initialParty: flow == 'financing' ? 'Cashea' : 'Alguien',
+                    initialInstallments: flow == 'financing',
+                  ),
+                );
+              });
             },
           ),
         ),
       ),
     ),
   );
+  await Navigator.of(context, rootNavigator: true).push<void>(route);
+  // Keep the quick-action opener busy until the overlay has actually left,
+  // including dismissal by the barrier or Android Back.
+  await route.completed;
 }
 
 class QuickActionMenu extends StatefulWidget {
@@ -69,9 +72,7 @@ class _QuickActionMenuState extends State<QuickActionMenu> {
   @override
   Widget build(BuildContext context) {
     final t = widget.app.theme;
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 180);
+    final duration = RialMotion.duration(context, RialMotion.control);
     return Container(
       key: const ValueKey('quick-action-popover'),
       width: 308,
@@ -93,7 +94,7 @@ class _QuickActionMenuState extends State<QuickActionMenu> {
       ),
       child: AnimatedSize(
         duration: duration,
-        curve: Curves.easeOutCubic,
+        curve: RialMotion.curve,
         alignment: Alignment.bottomCenter,
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(8),
@@ -137,53 +138,52 @@ class _QuickActionMenuState extends State<QuickActionMenu> {
                   ),
                 ],
               ),
-              AnimatedSwitcher(
-                duration: duration,
-                child: Column(
-                  key: ValueKey(debts),
-                  mainAxisSize: MainAxisSize.min,
-                  children: debts
-                      ? [
-                          _row(
-                            t,
-                            CupertinoIcons.person_add,
-                            'Presté dinero',
-                            'lent',
-                          ),
-                          _row(
-                            t,
-                            CupertinoIcons.creditcard,
-                            'Fiado',
-                            'credit_sale',
-                          ),
-                          _row(
-                            t,
-                            CupertinoIcons.person_2,
-                            'Me prestaron dinero',
-                            'borrowed',
-                          ),
-                          _row(
-                            t,
-                            CupertinoIcons.cart,
-                            'Financiamiento',
-                            'financing',
-                          ),
-                        ]
-                      : [
-                          for (final action in widget.actions)
-                            _item(t, action.icon, action.title, () {
-                              Navigator.of(context).pop();
-                              Future<void>.microtask(action.onPressed);
-                            }),
+              Column(
+                key: ValueKey(debts),
+                mainAxisSize: MainAxisSize.min,
+                children: debts
+                    ? [
+                        _row(
+                          t,
+                          CupertinoIcons.person_add,
+                          'Presté dinero',
+                          'lent',
+                        ),
+                        _row(
+                          t,
+                          CupertinoIcons.creditcard,
+                          'Fiado',
+                          'credit_sale',
+                        ),
+                        _row(
+                          t,
+                          CupertinoIcons.person_2,
+                          'Me prestaron dinero',
+                          'borrowed',
+                        ),
+                        _row(
+                          t,
+                          CupertinoIcons.cart,
+                          'Financiamiento',
+                          'financing',
+                        ),
+                      ]
+                    : [
+                        for (final action in widget.actions)
                           _item(
                             t,
-                            CupertinoIcons.calendar,
-                            'Cobrar/Pagar',
-                            () => setState(() => debts = true),
-                            submenu: true,
+                            action.icon,
+                            action.title,
+                            () => dismissMenuThen(context, action.onPressed),
                           ),
-                        ],
-                ),
+                        _item(
+                          t,
+                          CupertinoIcons.calendar,
+                          'Cobrar/Pagar',
+                          () => setState(() => debts = true),
+                          submenu: true,
+                        ),
+                      ],
               ),
             ],
           ),

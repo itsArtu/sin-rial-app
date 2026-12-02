@@ -70,4 +70,34 @@ class CardReminderTest {
         DailyReminderScheduler.schedule(context)
         assertTrue(manager.activeNotifications.isEmpty())
     }
+
+    @Test fun cardNoticesRemainScheduledWithMovementReminderDisabled() {
+        SystemClock.setCurrentTimeMillis(at(2026, 12, 28))
+        NativeJsonStore.writeState(context, state(card()).toString())
+        DailyReminderScheduler.schedule(context)
+        val scheduled = DailyReminderScheduler.status(context)["nextReminderMillis"] as Long
+        assertTrue(scheduled > System.currentTimeMillis())
+        assertEquals(29, Calendar.getInstance().apply { timeInMillis = scheduled }.get(Calendar.DAY_OF_MONTH))
+        DailyReminderReceiver().deliver(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        assertEquals(listOf(CardReminder.ID), manager.activeNotifications.map { it.id })
+        NativeJsonStore.writeState(context, state(card()).put("creditRemindersEnabled", false).toString())
+        DailyReminderScheduler.schedule(context)
+        assertTrue(manager.activeNotifications.isEmpty())
+        assertEquals(0L, DailyReminderScheduler.status(context)["nextReminderMillis"])
+    }
+
+    @Test fun cutoffNoticeFollowsCalendarAndKeepsLockScreenPrivate() {
+        SystemClock.setCurrentTimeMillis(at(2026, 11, 29))
+        val monthEnd = card().put("cutDay", 31).put("dueDay", 10)
+        assertTrue(CardReminder.notice(state(monthEnd))!!.text.contains("corte mañana"))
+        NativeJsonStore.writeState(context, state(monthEnd).toString())
+        DailyReminderReceiver().deliver(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notice = manager.activeNotifications.single().notification
+        assertEquals(android.app.Notification.VISIBILITY_PRIVATE, notice.visibility)
+        assertFalse(notice.publicVersion.extras.getString(android.app.Notification.EXTRA_TEXT)!!.contains("Visa"))
+        SystemClock.setCurrentTimeMillis(at(2026, 11, 30))
+        assertTrue(CardReminder.notice(state(monthEnd))!!.text.contains("corte hoy"))
+    }
 }

@@ -1,5 +1,19 @@
 part of 'main.dart';
 
+abstract final class RialMotion {
+  static const press = Duration(milliseconds: 120);
+  static const control = Duration(milliseconds: 180);
+  static const navigation = Duration(milliseconds: 240);
+  static const exit = Duration(milliseconds: 180);
+  static const tabExit = Duration(milliseconds: 72);
+  static const tabEnter = Duration(milliseconds: 168);
+  static const curve = Curves.easeOutCubic;
+  static const reverseCurve = Curves.easeInOutCubic;
+
+  static Duration duration(BuildContext context, Duration value) =>
+      MediaQuery.disableAnimationsOf(context) ? Duration.zero : value;
+}
+
 class FrostedSurface extends StatelessWidget {
   const FrostedSurface({super.key, required this.child, this.radius = 0});
   final Widget child;
@@ -17,7 +31,7 @@ class FrostedSurface extends StatelessWidget {
   );
 }
 
-Color foregroundOn(Color color) => color.computeLuminance() > .42
+Color foregroundOn(Color color) => color.computeLuminance() > .179
     ? CupertinoColors.black
     : CupertinoColors.white;
 
@@ -55,16 +69,11 @@ class RevealMotion extends StatelessWidget {
     if (MediaQuery.disableAnimationsOf(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 420),
-      curve: Curves.easeOutCubic,
-      child: child,
-      builder: (_, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(0, 10 * (1 - value)),
-          child: child,
-        ),
-      ),
+      duration: RialMotion.navigation,
+      curve: RialMotion.curve,
+      child: RepaintBoundary(child: child),
+      builder: (_, value, child) =>
+          Transform.translate(offset: Offset(0, 6 * (1 - value)), child: child),
     );
   }
 }
@@ -94,8 +103,8 @@ class _RialMotionTransitionState extends State<RialMotionTransition> {
   void _attach() {
     _curve = CurvedAnimation(
       parent: widget.animation,
-      curve: Curves.easeOutQuart,
-      reverseCurve: Curves.easeInOutCubic,
+      curve: RialMotion.curve,
+      reverseCurve: RialMotion.reverseCurve,
     );
     _position = Tween(begin: widget.offset, end: Offset.zero).animate(_curve);
   }
@@ -167,10 +176,8 @@ class _PressFeedbackState extends State<PressFeedback> {
       onTapCancel: () => setPressed(false),
       child: AnimatedScale(
         scale: pressed && !MediaQuery.disableAnimationsOf(context) ? .985 : 1,
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 120),
-        curve: Curves.easeOutCubic,
+        duration: RialMotion.duration(context, RialMotion.press),
+        curve: RialMotion.curve,
         child: widget.child,
       ),
     ),

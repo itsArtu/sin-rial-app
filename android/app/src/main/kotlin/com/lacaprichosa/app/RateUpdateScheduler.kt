@@ -155,8 +155,10 @@ class RateUpdateWorker(
 ) : Worker(context, workerParams) {
     override fun doWork(): Result {
         RateUpdateScheduler.promoteSavedRate(applicationContext)
+        // UVC uses its own official source/cache and must run even if FX fails.
+        val indexUpdated = runCatching { CreditIndexService.update(applicationContext) }.getOrDefault(false)
         val updated = runCatching { RateUpdateService.update(applicationContext) }.getOrDefault(false)
-        if (!updated) return Result.retry()
+        if (!updated || !indexUpdated) return Result.retry()
         if (inputData.getBoolean("chainSchedule", true)) {
             RateUpdateScheduler.scheduleNext(applicationContext)
         }

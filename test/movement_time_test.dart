@@ -7,6 +7,7 @@ import 'package:flutter/material.dart' as material;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:rial_flutter/main.dart';
 
 import 'composer_test_helpers.dart' as composer;
@@ -36,6 +37,8 @@ Future<void> openPicker(
   required ValueChanged<DateTime?> onSelected,
   DateTime? initial,
   Size size = const Size(390, 844),
+  Locale locale = const Locale('en', 'US'),
+  bool system24Hour = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -45,6 +48,18 @@ Future<void> openPicker(
     RepaintBoundary(
       key: _pickerCaptureKey,
       child: material.MaterialApp(
+        locale: locale,
+        supportedLocales: [locale],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(alwaysUse24HourFormat: system24Hour),
+          child: child!,
+        ),
         home: Builder(
           builder: (context) => material.Scaffold(
             body: Center(

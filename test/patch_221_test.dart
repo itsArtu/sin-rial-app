@@ -41,17 +41,15 @@ void main() {
         });
   });
 
-  test(
-    'Dark background and navigation use the same neutral base in every palette',
-    () {
-      for (final option in themeColorOptions) {
-        final t = RTheme(true, option.key);
-        expect(t.bg.toARGB32(), 0xFF101112);
-        expect(t.nav, t.bg);
-        expect(t.card, isNot(t.bg));
-      }
-    },
-  );
+  test('Dark background and navigation stay AMOLED black in every palette', () {
+    for (final option in themeColorOptions) {
+      final t = RTheme(true, option.key);
+      expect(t.bg.toARGB32(), 0xFF000000);
+      expect(homeHeaderColor(t), isNot(t.bg));
+      expect(t.nav, t.bg);
+      expect(t.card, isNot(t.bg));
+    }
+  });
 
   for (final dark in [false, true]) {
     testWidgets('Balance controls have readable contrast dark=$dark', (

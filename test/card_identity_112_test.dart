@@ -163,7 +163,7 @@ void main() {
             of: find.byType(BankCardFace),
             matching: find.byType(CardNetworkMark),
           ),
-          findsNothing,
+          findsOneWidget,
         );
         final card = find.descendant(
           of: surface,
@@ -217,9 +217,16 @@ void main() {
         final clearContent = tester.getRect(
           find.byKey(const ValueKey('venezuela-credit-clear-content')),
         );
+        // The shared card layout protects financial text with an opaque panel
+        // while retaining the same dimensions as other bank designs.
+        expect(clearContent.left, greaterThanOrEqualTo(creditBounds.left));
+        expect(clearContent.right, lessThanOrEqualTo(creditBounds.right));
+        final panel = tester.widget<Container>(
+          find.byKey(const ValueKey('venezuela-credit-clear-content')),
+        );
         expect(
-          clearContent.right,
-          lessThanOrEqualTo(creditBounds.left + creditBounds.width * .69),
+          (panel.decoration as BoxDecoration).color,
+          const Color(0xFFC4C4C4),
         );
         if (capture) {
           await tester.runAsync(() async {

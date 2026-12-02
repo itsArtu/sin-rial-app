@@ -55,6 +55,8 @@ part 'movement_composer.dart';
 part 'clock_picker.dart';
 part 'backup_ui.dart';
 part 'credit_cards.dart';
+part 'credit_wallet.dart';
+part 'credit_reminders.dart';
 part 'credit_terms.dart';
 part 'credit_index.dart';
 part 'card_designs.dart';
@@ -75,11 +77,11 @@ const double _bootstrapBcvRate = 820.1018;
 const Duration _lockGracePeriod = Duration(minutes: 2);
 const _appVersionName = String.fromEnvironment(
   'FLUTTER_BUILD_NAME',
-  defaultValue: '3.6.2',
+  defaultValue: '3.7.3',
 );
 const _appBuildNumber = int.fromEnvironment(
   'FLUTTER_BUILD_NUMBER',
-  defaultValue: 113,
+  defaultValue: 117,
 );
 const _updateFeedUrl = String.fromEnvironment('SIN_RIAL_UPDATE_URL');
 const _githubOwner = String.fromEnvironment(
@@ -120,7 +122,7 @@ const List<List<String>> banks = [
 ];
 
 const List<List<String>> wallets = [
-  ['WALLY', 'WallyTech'],
+  ['WALLY', 'Wally'],
   ['BINANCE', 'Binance'],
   ['OKX', 'OKX'],
   ['ZINLI', 'Zinli'],
@@ -1249,7 +1251,10 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
   Timer? rateRefreshTimer;
   Timer? rateBoundaryTimer;
   Timer? _dayBoundaryTimer;
+  Future<void>? _rateRefreshPending;
   Future<void>? _creditIndexPending;
+  bool _creditIndexForce = false;
+  bool _creditIndexForEditor = false;
   DateTime? _creditIndexAttempt;
   bool openAccountAfterOnboarding = false;
   bool rateLoading = false;
@@ -1380,13 +1385,12 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
       }
       if (!isQuickAccess) unawaited(checkNativeLaunchAction());
       scheduleAutomaticBackup();
-      if (!isCalculatorAccess) unawaited(refreshCreditIndex());
+      if (isQuickAccess && !isCalculatorAccess) unawaited(refreshCreditIndex());
     });
     rateRefreshTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       if ((!isQuickAccess || widget.quickAction == 'calculator') &&
           !_privacySuspended) {
         unawaited(refreshRateIfNeeded());
-        if (!isCalculatorAccess) unawaited(refreshCreditIndex());
       }
     });
   }
@@ -1493,7 +1497,7 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
     _updateScreenPrivacy();
     if (!mounted || locked) return;
     unawaited(refreshUsdtOnOpen());
-    if (!isCalculatorAccess) unawaited(refreshCreditIndex());
+    if (isQuickAccess && !isCalculatorAccess) unawaited(refreshCreditIndex());
     if (!isQuickAccess || widget.quickAction == 'calculator')
       await refreshRateIfNeeded();
   }
@@ -1506,7 +1510,7 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
     _updateScreenPrivacy();
     backgroundedAt = null;
     unawaited(refreshUsdtOnOpen());
-    if (!isCalculatorAccess) unawaited(refreshCreditIndex());
+    if (isQuickAccess && !isCalculatorAccess) unawaited(refreshCreditIndex());
     if (!isCalculatorAccess) {
       unawaited(NativeStateStore.consumeScreenOff());
       unawaited(checkNativeLaunchAction());
@@ -1693,6 +1697,12 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
   }
 
   Future<T?> pushPage<T>(BuildContext context, WidgetBuilder builder) {
+    // A second tap can arrive before the destination has painted its first
+    // frame. Do not stack another page from the now-covered source route.
+    final sourceRoute = ModalRoute.of(context);
+    if (sourceRoute != null && !sourceRoute.isCurrent) {
+      return Future<T?>.value();
+    }
     return Navigator.of(context, rootNavigator: true).push<T>(
       FluidPageRoute<T>(
         builder: (_) => ReactiveRoutePage(app: this, builder: builder),
@@ -1795,9 +1805,11 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
       return;
     scheduleRateBoundary();
     try {
-      final raw = await _storeChannel.invokeMethod<String>(
-        isCalculatorAccess ? 'readCalculatorState' : 'readRateState',
-      );
+      final raw = await _storeChannel
+          .invokeMethod<String>(
+            isCalculatorAccess ? 'readCalculatorState' : 'readRateState',
+          )
+          .timeout(const Duration(seconds: 2));
       if (raw != null && mounted) {
         final saved = jsonDecode(raw);
         if (saved is Map) {
@@ -1837,6 +1849,11 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
             sinceAttempt >= const Duration(minutes: 5).inMilliseconds);
     if (shouldRefresh) {
       await refreshRate(manual: false, checkForUpdates: checkForUpdates);
+    } else if (_rateRefreshPending != null) {
+      await _rateRefreshPending;
+    } else if (!isCalculatorAccess) {
+      // FX can still be fresh when a new daily UVC quote becomes available.
+      await refreshCreditIndex();
     }
   }
 
@@ -1844,52 +1861,84 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
     bool manual = false,
     bool force = false,
     bool checkForUpdates = true,
-  }) async {
-    if (rateLoading) return;
-    if (mounted) setState(() => rateLoading = true);
-    final result = await BcvRateService.fetch();
-    if (!mounted) return;
-    if (_privacySuspended) {
-      setState(() => rateLoading = false);
-      return;
+  }) {
+    if (!mounted || _privacySuspended || _restoringBackup)
+      return Future.value();
+    if (_rateRefreshPending != null) {
+      // Promote an in-flight cache read for a manual refresh, without starting
+      // another request if either source is already being fetched.
+      if (!isCalculatorAccess &&
+          (manual || force) &&
+          _creditIndexPending != null) {
+        unawaited(refreshCreditIndex(force: true));
+      }
+      return _rateRefreshPending!;
     }
-    if (result != null) {
-      mutate(() {
-        state['bcvRateHistory'] = {
-          ...?state['bcvRateHistory'] as Map?,
-          ...result.history,
-        };
-        state['bcvRateSnapshots'] = bcvSnapshots([
-          ...savedBcvSnapshots(state),
-          ...result.snapshots,
-          {
-            'USD': result.rate,
-            'EUR': result.eurRate,
-            'effective_date': result.effectiveDate,
-            'updated_at': result.updatedAt,
-          },
-        ]);
-        applyBcvSnapshot(state, DateTime.now());
-        state['lastRateMillis'] = DateTime.now().millisecondsSinceEpoch;
-        state['rateLastAttemptMillis'] = DateTime.now().millisecondsSinceEpoch;
-        state['rateLastFetchAttemptMillis'] = state['rateLastAttemptMillis'];
-        state['rateCheckedDate'] = isoDate(caracasTime(DateTime.now()));
-        state['rateFetchStatus'] = 'ok';
-        state['eurRateFetchStatus'] = result.eurRate > 0 ? 'ok' : 'error';
-        if (result.eurRate > 0)
-          state['eurLastRateMillis'] = state['lastRateMillis'];
-      });
-    } else {
-      mutate(() {
-        state['rateLastAttemptMillis'] = DateTime.now().millisecondsSinceEpoch;
-        state['rateLastFetchAttemptMillis'] = state['rateLastAttemptMillis'];
-        for (final key in ['rateFetchStatus', 'eurRateFetchStatus']) {
-          state[key] = BcvRateService.lastFailure;
+    setState(() => rateLoading = true);
+    final originalState = state;
+    final creditRefresh = isCalculatorAccess
+        ? Future<void>.value()
+        : refreshCreditIndex(force: manual || force);
+    _rateRefreshPending = () async {
+      var hasNewBcvRate = false;
+      try {
+        // These independent sources run together: one failure cannot prevent
+        // the other from refreshing, and neither discards the last good value.
+        final result = await BcvRateService.fetch();
+        if (!mounted ||
+            _privacySuspended ||
+            _restoringBackup ||
+            !identical(state, originalState))
+          return;
+        if (result != null) {
+          hasNewBcvRate = true;
+          mutate(() {
+            state['bcvRateHistory'] = {
+              ...?state['bcvRateHistory'] as Map?,
+              ...result.history,
+            };
+            state['bcvRateSnapshots'] = bcvSnapshots([
+              ...savedBcvSnapshots(state),
+              ...result.snapshots,
+              {
+                'USD': result.rate,
+                'EUR': result.eurRate,
+                'effective_date': result.effectiveDate,
+                'updated_at': result.updatedAt,
+              },
+            ]);
+            applyBcvSnapshot(state, DateTime.now());
+            state['lastRateMillis'] = DateTime.now().millisecondsSinceEpoch;
+            state['rateLastAttemptMillis'] =
+                DateTime.now().millisecondsSinceEpoch;
+            state['rateLastFetchAttemptMillis'] =
+                state['rateLastAttemptMillis'];
+            state['rateCheckedDate'] = isoDate(caracasTime(DateTime.now()));
+            state['rateFetchStatus'] = 'ok';
+            state['eurRateFetchStatus'] = result.eurRate > 0 ? 'ok' : 'error';
+            if (result.eurRate > 0)
+              state['eurLastRateMillis'] = state['lastRateMillis'];
+          });
+        } else {
+          mutate(() {
+            state['rateLastAttemptMillis'] =
+                DateTime.now().millisecondsSinceEpoch;
+            state['rateLastFetchAttemptMillis'] =
+                state['rateLastAttemptMillis'];
+            for (final key in ['rateFetchStatus', 'eurRateFetchStatus']) {
+              state[key] = BcvRateService.lastFailure;
+            }
+          });
         }
-      });
-    }
-    if (mounted) setState(() => rateLoading = false);
-    if (result != null && checkForUpdates) queueForegroundUpdateCheck();
+      } finally {
+        await creditRefresh;
+        _rateRefreshPending = null;
+        if (mounted) setState(() => rateLoading = false);
+      }
+      if (mounted && !_privacySuspended && hasNewBcvRate && checkForUpdates)
+        queueForegroundUpdateCheck();
+    }();
+    return _rateRefreshPending!;
   }
 
   Future<void> refreshUsdtOnOpen() async {
@@ -2187,7 +2236,7 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => locked = false);
     scheduleAutomaticBackup();
-    if (!isCalculatorAccess) unawaited(refreshCreditIndex());
+    if (isQuickAccess && !isCalculatorAccess) unawaited(refreshCreditIndex());
     unawaited(refreshUsdtOnOpen());
     unawaited(refreshRateIfNeeded());
   }
@@ -2631,7 +2680,9 @@ class _RialAppState extends State<RialApp> with WidgetsBindingObserver {
       movement['feeAmount'] = 0.0;
       movement['feeMode'] = 'none';
     }
-    if (movement['type'] == 'expense' && feeSource['currency'] == 'USD') {
+    if (movement['type'] == 'expense' &&
+        !isCreditCard(feeSource) &&
+        feeSource['currency'] == 'USD') {
       // Keep historical charges when editing; new dollar expenses have no fee.
       movement['feeAmount'] =
           !isFeeExemptCategory(movement['category']?.toString() ?? '') &&
@@ -4122,28 +4173,57 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
                         const SizedBox(height: 18),
                         KeyedSubtree(
                           key: enterButtonKey,
-                          child: PrimaryActionButton(
-                            theme: t,
-                            label: autoUnlocking
-                                ? 'Verificando...'
-                                : 'Desbloquear',
-                            onPressed: () {
-                              if (!busy) unawaited(unlockWithPin());
-                            },
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: PrimaryActionButton(
+                                  theme: t,
+                                  label: autoUnlocking
+                                      ? 'Verificando...'
+                                      : 'Desbloquear',
+                                  bottomMargin: 0,
+                                  onPressed: () {
+                                    if (!busy) unawaited(unlockWithPin());
+                                  },
+                                ),
+                              ),
+                              if (app.biometricEnabled) ...[
+                                const SizedBox(width: 12),
+                                material.Tooltip(
+                                  message: 'Desbloquear con huella',
+                                  child: Semantics(
+                                    label: 'Desbloquear con biometría',
+                                    button: true,
+                                    child: CupertinoButton(
+                                      key: const ValueKey('lock-biometric'),
+                                      padding: const EdgeInsets.all(13),
+                                      color: t.field,
+                                      borderRadius: BorderRadius.circular(18),
+                                      onPressed: busy
+                                          ? null
+                                          : () => unawaited(
+                                              unlockWithBiometrics(),
+                                            ),
+                                      child: checkingBiometric
+                                          ? RialLoadingIndicator(
+                                              color: t.accent,
+                                              size: 26,
+                                            )
+                                          : Icon(
+                                              material
+                                                  .Icons
+                                                  .fingerprint_rounded,
+                                              color: t.accent,
+                                              size: 28,
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                        if (app.biometricEnabled) ...[
-                          const SizedBox(height: 12),
-                          SecondaryActionButton(
-                            theme: t,
-                            label: checkingBiometric
-                                ? 'Verificando...'
-                                : 'Usar biometría',
-                            onPressed: () {
-                              if (!busy) unawaited(unlockWithBiometrics());
-                            },
-                          ),
-                        ],
                         const SizedBox(height: 14),
                         CupertinoButton(
                           onPressed: () => showModernNotice(
@@ -4193,21 +4273,27 @@ class _LockScreenState extends State<LockScreen> with WidgetsBindingObserver {
   }
 }
 
-class FluidPageRoute<T> extends PageRouteBuilder<T> {
+class FluidPageRoute<T> extends CupertinoPageRoute<T> {
   FluidPageRoute({required WidgetBuilder builder})
     : super(
-        transitionDuration: const Duration(milliseconds: 240),
-        reverseTransitionDuration: const Duration(milliseconds: 180),
-        pageBuilder: (context, animation, secondaryAnimation) =>
-            KeyboardDismissScope(child: builder(context)),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
-            RialMotionTransition(
-              animation: animation,
-              offset: const Offset(.045, 0),
-              fade: false,
-              child: child,
-            ),
+        builder: (context) => KeyboardDismissScope(child: builder(context)),
       );
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return super.buildTransitions(
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
 }
 
 class ReactiveRoutePage extends StatefulWidget {
@@ -4333,17 +4419,15 @@ void showModernActionSheet(
     barrierDismissible: true,
     barrierLabel: 'Cerrar',
     barrierColor: CupertinoColors.black.withOpacity(t.dark ? .50 : .28),
-    transitionDuration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 240),
+    transitionDuration: RialMotion.duration(context, RialMotion.navigation),
     pageBuilder: (dialogContext, _, __) {
       return Align(
         alignment: Alignment.bottomCenter,
         child: SafeArea(
           top: false,
           child: AnimatedPadding(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
+            duration: RialMotion.duration(dialogContext, RialMotion.control),
+            curve: RialMotion.curve,
             padding: EdgeInsets.fromLTRB(
               14,
               0,
@@ -4561,6 +4645,15 @@ class _ModernSheetState extends State<ModernSheet> {
   }
 }
 
+void dismissMenuThen(BuildContext context, VoidCallback action) {
+  final route = ModalRoute.of(context);
+  if (route?.isCurrent != true) return;
+  Navigator.of(context, rootNavigator: true).pop();
+  // Start the next action after the menu's reverse transition has released its
+  // overlay. The route guard also ignores repeated taps while it is leaving.
+  route!.completed.then((_) => action());
+}
+
 class ModernSheetTile extends StatelessWidget {
   const ModernSheetTile({
     super.key,
@@ -4577,13 +4670,7 @@ class ModernSheetTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = action.destructive ? theme.red : theme.accent;
     return PressFeedback(
-      onTap: () {
-        final route = ModalRoute.of(closeContext);
-        if (route?.isCurrent != true) return;
-        Navigator.of(closeContext, rootNavigator: true).pop();
-        // Wait for the old sheet to leave before opening the next one.
-        route!.completed.then((_) => action.onPressed());
-      },
+      onTap: () => dismissMenuThen(closeContext, action.onPressed),
       child: Container(
         constraints: const BoxConstraints(minHeight: 48),
         margin: const EdgeInsets.only(bottom: 6),
@@ -4980,7 +5067,8 @@ Future<DateTime?> pickModernDate({
   required DateTime initial,
   DateTime? minimumDate,
   DateTime? maximumDate,
-}) {
+}) async {
+  FocusManager.instance.primaryFocus?.unfocus();
   final firstDate = minimumDate == null
       ? DateTime(2020)
       : DateTime(minimumDate.year, minimumDate.month, minimumDate.day);
@@ -4994,17 +5082,20 @@ Future<DateTime?> pickModernDate({
   if (selected.isBefore(firstDate)) selected = firstDate;
   if (selected.isAfter(lastDate)) selected = lastDate;
   var visibleMonth = DateTime(selected.year, selected.month);
-  return showGeneralDialog<DateTime>(
-    context: context,
+  final today = DateTime.now();
+  final route = RawDialogRoute<DateTime>(
     barrierDismissible: true,
     barrierLabel: 'Cerrar',
     barrierColor: CupertinoColors.black.withOpacity(theme.dark ? .52 : .30),
-    transitionDuration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 240),
+    transitionDuration: RialMotion.duration(context, RialMotion.navigation),
     pageBuilder: (dialogContext, _, __) {
       final maxHeight = math
-          .min(MediaQuery.of(dialogContext).size.height * .78, 560.0)
+          .min(
+            MediaQuery.sizeOf(dialogContext).height -
+                MediaQuery.paddingOf(dialogContext).vertical -
+                24,
+            650.0,
+          )
           .toDouble();
       return Align(
         alignment: Alignment.bottomCenter,
@@ -5012,6 +5103,7 @@ Future<DateTime?> pickModernDate({
           top: false,
           child: StatefulBuilder(
             builder: (context, setDialogState) {
+              final cells = calendarCells(visibleMonth);
               return Container(
                 margin: const EdgeInsets.all(12),
                 constraints: BoxConstraints(maxHeight: maxHeight),
@@ -5054,156 +5146,182 @@ Future<DateTime?> pickModernDate({
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: theme.field,
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(color: theme.border),
-                      ),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                minSize: 40,
-                                onPressed:
-                                    monthCanMove(visibleMonth, firstDate, -1)
-                                    ? () => setDialogState(
-                                        () => visibleMonth = DateTime(
-                                          visibleMonth.year,
-                                          visibleMonth.month - 1,
-                                        ),
-                                      )
-                                    : null,
-                                child: Icon(
-                                  CupertinoIcons.chevron_left,
-                                  color:
-                                      monthCanMove(visibleMonth, firstDate, -1)
-                                      ? theme.ink
-                                      : theme.muted.withOpacity(.35),
-                                ),
-                              ),
-                              Expanded(
-                                child: Text(
-                                  calendarMonthTitle(visibleMonth),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: theme.ink,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                minSize: 40,
-                                onPressed:
-                                    monthCanMove(visibleMonth, lastDate, 1)
-                                    ? () => setDialogState(
-                                        () => visibleMonth = DateTime(
-                                          visibleMonth.year,
-                                          visibleMonth.month + 1,
-                                        ),
-                                      )
-                                    : null,
-                                child: Icon(
-                                  CupertinoIcons.chevron_right,
-                                  color: monthCanMove(visibleMonth, lastDate, 1)
-                                      ? theme.ink
-                                      : theme.muted.withOpacity(.35),
-                                ),
-                              ),
-                            ],
+                    Flexible(
+                      child: SingleChildScrollView(
+                        key: const ValueKey('calendar-scroll'),
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: theme.field,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: theme.border),
                           ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: const ['L', 'M', 'M', 'J', 'V', 'S', 'D']
-                                .map(
-                                  (day) => Expanded(
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  CupertinoButton(
+                                    padding: EdgeInsets.zero,
+                                    minSize: 40,
+                                    onPressed:
+                                        monthCanMove(
+                                          visibleMonth,
+                                          firstDate,
+                                          -1,
+                                        )
+                                        ? () => setDialogState(
+                                            () => visibleMonth = DateTime(
+                                              visibleMonth.year,
+                                              visibleMonth.month - 1,
+                                            ),
+                                          )
+                                        : null,
+                                    child: Icon(
+                                      CupertinoIcons.chevron_left,
+                                      color:
+                                          monthCanMove(
+                                            visibleMonth,
+                                            firstDate,
+                                            -1,
+                                          )
+                                          ? theme.ink
+                                          : theme.muted.withOpacity(.35),
+                                    ),
+                                  ),
+                                  Expanded(
                                     child: Text(
-                                      day,
+                                      calendarMonthTitle(visibleMonth),
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
-                                        color: CupertinoColors.systemGrey,
-                                        fontSize: 12,
+                                        color: theme.ink,
+                                        fontSize: 16,
                                         fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                   ),
-                                )
-                                .toList(),
-                          ),
-                          const SizedBox(height: 6),
-                          SizedBox(
-                            height: 238,
-                            child: GridView.builder(
-                              padding: EdgeInsets.zero,
-                              physics: const NeverScrollableScrollPhysics(),
-                              itemCount: calendarCells(visibleMonth).length,
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 7,
-                                    childAspectRatio: 1.08,
+                                  CupertinoButton(
+                                    padding: EdgeInsets.zero,
+                                    minSize: 40,
+                                    onPressed:
+                                        monthCanMove(visibleMonth, lastDate, 1)
+                                        ? () => setDialogState(
+                                            () => visibleMonth = DateTime(
+                                              visibleMonth.year,
+                                              visibleMonth.month + 1,
+                                            ),
+                                          )
+                                        : null,
+                                    child: Icon(
+                                      CupertinoIcons.chevron_right,
+                                      color:
+                                          monthCanMove(
+                                            visibleMonth,
+                                            lastDate,
+                                            1,
+                                          )
+                                          ? theme.ink
+                                          : theme.muted.withOpacity(.35),
+                                    ),
                                   ),
-                              itemBuilder: (context, index) {
-                                final day = calendarCells(visibleMonth)[index];
-                                final disabled =
-                                    day == null ||
-                                    day.isBefore(firstDate) ||
-                                    day.isAfter(lastDate);
-                                final isSelected =
-                                    day != null && isSameDate(day, selected);
-                                final isToday =
-                                    day != null &&
-                                    isSameDate(day, DateTime.now());
-                                return CupertinoButton(
-                                  padding: EdgeInsets.zero,
-                                  minSize: 0,
-                                  onPressed: disabled
-                                      ? null
-                                      : () => setDialogState(
-                                          () => selected = day,
-                                        ),
-                                  child: Container(
-                                    margin: const EdgeInsets.all(3),
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: isSelected
-                                          ? theme.accent
-                                          : isToday
-                                          ? theme.accent.withOpacity(.12)
-                                          : CupertinoColors.transparent,
-                                      borderRadius: BorderRadius.circular(13),
-                                      border: isToday && !isSelected
-                                          ? Border.all(
-                                              color: theme.accent.withOpacity(
-                                                .28,
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Row(
+                                children:
+                                    const ['L', 'M', 'M', 'J', 'V', 'S', 'D']
+                                        .map(
+                                          (day) => Expanded(
+                                            child: Text(
+                                              day,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color:
+                                                    CupertinoColors.systemGrey,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
                                               ),
-                                            )
-                                          : null,
-                                    ),
-                                    child: Text(
-                                      day?.day.toString() ?? '',
-                                      style: TextStyle(
-                                        color: disabled
-                                            ? theme.muted.withOpacity(.30)
-                                            : isSelected
-                                            ? CupertinoColors.white
-                                            : theme.ink,
-                                        fontSize: 15,
-                                        fontWeight: isSelected || isToday
-                                            ? FontWeight.w700
-                                            : FontWeight.w700,
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                              ),
+                              const SizedBox(height: 6),
+                              SizedBox(
+                                height: (cells.length ~/ 7) * 44.0,
+                                child: GridView.builder(
+                                  padding: EdgeInsets.zero,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  itemCount: cells.length,
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 7,
+                                        mainAxisExtent: 44,
                                       ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
+                                  itemBuilder: (context, index) {
+                                    final day = cells[index];
+                                    final disabled =
+                                        day == null ||
+                                        day.isBefore(firstDate) ||
+                                        day.isAfter(lastDate);
+                                    final isSelected =
+                                        day != null &&
+                                        isSameDate(day, selected);
+                                    final isToday =
+                                        day != null && isSameDate(day, today);
+                                    return CupertinoButton(
+                                      key: day == null
+                                          ? null
+                                          : ValueKey(
+                                              'calendar-day-${day.toIso8601String().split('T').first}',
+                                            ),
+                                      padding: EdgeInsets.zero,
+                                      minSize: 0,
+                                      onPressed: disabled
+                                          ? null
+                                          : () => setDialogState(
+                                              () => selected = day,
+                                            ),
+                                      child: Container(
+                                        margin: const EdgeInsets.all(3),
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? theme.accent
+                                              : isToday
+                                              ? theme.accent.withOpacity(.12)
+                                              : CupertinoColors.transparent,
+                                          borderRadius: BorderRadius.circular(
+                                            13,
+                                          ),
+                                          border: isToday && !isSelected
+                                              ? Border.all(
+                                                  color: theme.accent
+                                                      .withOpacity(.28),
+                                                )
+                                              : null,
+                                        ),
+                                        child: Text(
+                                          day?.day.toString() ?? '',
+                                          style: TextStyle(
+                                            color: disabled
+                                                ? theme.muted.withOpacity(.30)
+                                                : isSelected
+                                                ? theme.onAccent
+                                                : theme.ink,
+                                            fontSize: 15,
+                                            fontWeight: isSelected || isToday
+                                                ? FontWeight.w700
+                                                : FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -5245,10 +5363,10 @@ Future<DateTime?> pickModernDate({
                                 color: theme.accent,
                                 borderRadius: BorderRadius.circular(18),
                               ),
-                              child: const Text(
+                              child: Text(
                                 'Guardar',
                                 style: TextStyle(
-                                  color: CupertinoColors.white,
+                                  color: theme.onAccent,
                                   fontSize: 16,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -5268,6 +5386,14 @@ Future<DateTime?> pickModernDate({
     },
     transitionBuilder: softSheetTransition,
   );
+  final selectedDate = await Navigator.of(
+    context,
+    rootNavigator: true,
+  ).push<DateTime>(route);
+  // Chained date ranges or date/time pickers must wait until this overlay has
+  // left, otherwise both dialogs animate and accept input at the same time.
+  await route.completed;
+  return selectedDate;
 }
 
 Future<DateTime?> pickModernTime({
@@ -5443,7 +5569,7 @@ class TimePeriodButton extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? CupertinoColors.white : theme.ink,
+            color: selected ? theme.onAccent : theme.ink,
             fontSize: 16,
             fontWeight: FontWeight.w700,
           ),
@@ -5465,7 +5591,7 @@ class RTheme {
   final bool dark;
   final String colorKey;
 
-  Color get bg => dark ? const Color(0xFF101112) : const Color(0xFFF7F8FA);
+  Color get bg => dark ? const Color(0xFF000000) : const Color(0xFFF7F8FA);
   Color get card => dark ? const Color(0xFF1B1D20) : const Color(0xFFFFFFFF);
   Color get elevated =>
       dark ? const Color(0xFF242427) : const Color(0xFFFFFFFF);
@@ -5764,18 +5890,9 @@ class HomePage extends StatelessWidget {
           if (accounts.isEmpty)
             EmptyCard(theme: t, text: 'Agrega tu primera cuenta')
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  BalanceGroupCard(app: app, currency: 'VES'),
-                  const SizedBox(width: 12),
-                  BalanceGroupCard(app: app, currency: 'USD'),
-                ],
-              ),
-            ),
+            HomeBalancesCarousel(app: app),
         ]);
-        sections.add(HomeCreditCardsSection(app: app));
+        sections.add(HomeCreditCardsSection(app: app, edgeToEdge: true));
       } else if (section == 'upcoming') {
         sections.add(UpcomingPaymentsSection(app: app));
       } else if (section == 'recent') {
@@ -5891,16 +6008,20 @@ class HomePage extends StatelessWidget {
                 RecurringPendingSection(app: app),
                 if (!sanitizeHomeSections(app.state['homeSections'])
                     .contains('accounts'))
-                  HomeCreditCardsSection(app: app),
+                  HomeCreditCardsSection(app: app, edgeToEdge: true),
                 ...sections,
                 if (sanitizeHomeSections(app.state['homeSections']).length <
                     homeSectionOptions.length)
                   HomeWidgetsButton(app: app),
               ])
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  child: child,
-                ),
+                if (child is HomeBalancesCarousel ||
+                    child is HomeCreditCardsSection)
+                  child
+                else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: child,
+                  ),
               const SizedBox(height: 104),
             ],
           ),
@@ -9098,11 +9219,13 @@ class AccountDetailPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = app.theme;
     final current = app.accountById(account['id']?.toString() ?? '') ?? account;
-    final movements = sortedMovements(app.maps('movements')).where((movement) {
-      final id = current['id']?.toString() ?? '';
-      return movement['accountId']?.toString() == id ||
-          movement['targetAccountId']?.toString() == id;
-    }).toList();
+    final movements = sortedMovements(
+      app.maps('movements').where((movement) {
+        final id = current['id']?.toString() ?? '';
+        return movement['accountId']?.toString() == id ||
+            movement['targetAccountId']?.toString() == id;
+      }).toList(),
+    );
     return CupertinoPageScaffold(
       backgroundColor: t.bg,
       navigationBar: RialNavigationBar(
@@ -9117,69 +9240,96 @@ class AccountDetailPage extends StatelessWidget {
         ),
       ),
       child: SafeArea(
-        child: ListView(
+        child: CustomScrollView(
+          key: const ValueKey('account-detail-scroll'),
           physics: const BouncingScrollPhysics(
             parent: AlwaysScrollableScrollPhysics(),
           ),
-          padding: const EdgeInsets.fromLTRB(18, 18, 18, 34),
-          children: [
-            BankCardFace(account: current, app: app),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: AccountQuickActionButton(
-                    theme: t,
-                    label: 'Gasto',
-                    icon: CupertinoIcons.arrow_up_right_circle_fill,
-                    color: t.expense,
-                    onTap: () => app.openMovementEditor(
-                      context,
-                      defaultType: 'expense',
-                      defaultAccountId: current['id']?.toString(),
-                      lockAccount: true,
-                    ),
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 34),
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverList.list(
+                    children: [
+                      BankCardFace(account: current, app: app),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: AccountQuickActionButton(
+                              theme: t,
+                              label: 'Gasto',
+                              icon: CupertinoIcons.arrow_up_right_circle_fill,
+                              color: t.expense,
+                              onTap: () => app.openMovementEditor(
+                                context,
+                                defaultType: 'expense',
+                                defaultAccountId: current['id']?.toString(),
+                                lockAccount: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: AccountQuickActionButton(
+                              theme: t,
+                              label: 'Ingreso',
+                              icon: CupertinoIcons.arrow_down_left_circle_fill,
+                              color: t.income,
+                              onTap: () => app.openMovementEditor(
+                                context,
+                                defaultType: 'income',
+                                defaultAccountId: current['id']?.toString(),
+                                lockAccount: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      AccountQuickActionButton(
+                        theme: t,
+                        label: 'Transferir desde esta cuenta',
+                        icon: CupertinoIcons.arrow_right_arrow_left_circle_fill,
+                        color: t.accent,
+                        fullWidth: true,
+                        onTap: () => app.openMovementEditor(
+                          context,
+                          defaultType: 'transfer',
+                          defaultAccountId: current['id']?.toString(),
+                          lockAccount: true,
+                        ),
+                      ),
+                      BankShortcutButton(app: app, account: current),
+                      SectionHeader(
+                        theme: t,
+                        title: 'Movimientos de esta cuenta',
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: AccountQuickActionButton(
-                    theme: t,
-                    label: 'Ingreso',
-                    icon: CupertinoIcons.arrow_down_left_circle_fill,
-                    color: t.income,
-                    onTap: () => app.openMovementEditor(
-                      context,
-                      defaultType: 'income',
-                      defaultAccountId: current['id']?.toString(),
-                      lockAccount: true,
+                  if (movements.isEmpty)
+                    SliverToBoxAdapter(
+                      child: EmptyCard(
+                        theme: t,
+                        text: 'Aún no hay movimientos en esta cuenta',
+                      ),
+                    )
+                  else
+                    SliverList.builder(
+                      key: const ValueKey('account-detail-history'),
+                      itemCount: movements.length,
+                      itemBuilder: (_, index) => MovementTile(
+                        key: ValueKey(
+                          'account-history-${movements[index]['id']}',
+                        ),
+                        app: app,
+                        movement: movements[index],
+                        showBcv: true,
+                      ),
                     ),
-                  ),
-                ),
-              ],
-            ),
-            AccountQuickActionButton(
-              theme: t,
-              label: 'Transferir desde esta cuenta',
-              icon: CupertinoIcons.arrow_right_arrow_left_circle_fill,
-              color: t.accent,
-              fullWidth: true,
-              onTap: () => app.openMovementEditor(
-                context,
-                defaultType: 'transfer',
-                defaultAccountId: current['id']?.toString(),
-                lockAccount: true,
+                ],
               ),
             ),
-            BankShortcutButton(app: app, account: current),
-            SectionHeader(theme: t, title: 'Movimientos de esta cuenta'),
-            if (movements.isEmpty)
-              EmptyCard(theme: t, text: 'Aún no hay movimientos en esta cuenta')
-            else
-              ...movements.map(
-                (movement) =>
-                    MovementTile(app: app, movement: movement, showBcv: true),
-              ),
           ],
         ),
       ),
@@ -9593,6 +9743,7 @@ class SavingFundDetailsPage extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 16),
             SecondaryActionButton(
               theme: t,
               label: 'Editar objetivo',
@@ -12343,7 +12494,11 @@ class _MovementEditorState extends State<MovementEditor> {
     if (m != null) feeTreatment = m['feeTreatment']?.toString() ?? 'added';
     if (m != null &&
         type == 'transfer' &&
-        (isCashBolivarTransfer(
+        (isCreditWithdrawal(
+              widget.app.accountById(accountId),
+              widget.app.accountById(targetId),
+            ) ||
+            isCashBolivarTransfer(
               widget.app.accountById(accountId),
               widget.app.accountById(targetId),
             ) ||
@@ -12359,6 +12514,16 @@ class _MovementEditorState extends State<MovementEditor> {
 
   void resetDollarFee({Map<String, dynamic>? existing}) {
     final source = widget.app.accountById(accountId);
+    if (isCreditCard(source)) {
+      // A purchase is charged exactly once. A withdrawal uses the independently
+      // entered gross/net amounts, never a saved bank or wallet tariff.
+      feeMode = 'none';
+      fee.clear();
+      feePercent.clear();
+      paymentMethod = 'credit_card';
+      feeTreatment = 'deducted';
+      return;
+    }
     if (type == 'expense' && source?['currency'] == 'USD') {
       if (existing == null ||
           ![
@@ -12491,15 +12656,26 @@ class _MovementEditorState extends State<MovementEditor> {
     final accounts = widget.app.usableAccounts(includeCredit: true);
     for (final a in accounts) {
       final id = a['id']?.toString() ?? '';
-      if (isCreditCard(a) && type != 'expense' && except.isEmpty) continue;
-      if (isCreditCard(a) &&
-          type == 'transfer' &&
-          except.isNotEmpty &&
-          a['currency'] != widget.app.accountById(except)?['currency'])
-        continue;
+      if (!canSelectMovementAccount(a, sourceId: except)) continue;
       if (id.isNotEmpty && id != except) return id;
     }
     return '';
+  }
+
+  bool canSelectMovementAccount(
+    Map<String, dynamic> account, {
+    String sourceId = '',
+  }) {
+    if (isCreditCard(account) && type == 'income') return false;
+    if (type != 'transfer' || sourceId.isEmpty) return true;
+    if (account['id'] == sourceId) return false;
+    final source = widget.app.accountById(sourceId);
+    if (isCreditCard(source)) {
+      return isCreditWithdrawal(source, account) &&
+          account['kind'] != 'benefit' &&
+          account['provider'] != 'CESTATICKET';
+    }
+    return !isCreditCard(account) || account['currency'] == source?['currency'];
   }
 
   String preferredAccountId({String except = ''}) {
@@ -12633,6 +12809,7 @@ class _MovementEditorState extends State<MovementEditor> {
         : parseAmount(rate.text);
     final canOperationFee =
         type == 'expense' &&
+        !isCreditCard(source) &&
         canConfigureBankFee(
           source,
           type: type,
@@ -12643,6 +12820,7 @@ class _MovementEditorState extends State<MovementEditor> {
     final effectiveFeeMode = canOperationFee ? feeMode : 'none';
     final canTransferFee =
         type == 'transfer' &&
+        !isCreditCard(source) &&
         !receivedExchange &&
         canConfigureBankFee(source, type: type, target: target);
     final autoOperationFee = canOperationFee && effectiveFeeMode == 'auto'
@@ -12872,6 +13050,7 @@ class _MovementEditorState extends State<MovementEditor> {
           ],
         ),
       if (type == 'expense' &&
+          !isCreditCard(source) &&
           !isFeeExemptCategory(category) &&
           ((isNationalBankAccount(source) && sourceCurrency == 'VES') ||
               source?['provider'] == 'CESTATICKET' ||
@@ -12913,6 +13092,7 @@ class _MovementEditorState extends State<MovementEditor> {
           ),
         ),
       if (type == 'expense' &&
+          !isCreditCard(source) &&
           sourceCurrency == 'VES' &&
           isNationalBankAccount(source) &&
           paymentMethod == 'bank_transfer')
@@ -13037,14 +13217,18 @@ class _MovementEditorState extends State<MovementEditor> {
         DebtDetailRow(
           key: const ValueKey('transfer-auto-commission'),
           theme: t,
-          label: 'Comisión automática',
+          label: isCreditCard(source)
+              ? 'Comisión por diferencia'
+              : 'Comisión automática',
           value:
               '${app.secureMoney(previewFee, sourceCurrency)} (${formatNumber(previewAmount > 0 ? moneyConvert(previewFee, 100, previewAmount) : 0)}%)',
           fitValue: true,
         ),
         DebtDetailRow(
           theme: t,
-          label: 'Total a debitar',
+          label: isCreditCard(source)
+              ? 'Cargo a la tarjeta'
+              : 'Total a debitar',
           value: app.secureMoney(previewAmount, sourceCurrency),
           valueColor: t.accent,
         ),
@@ -13068,6 +13252,7 @@ class _MovementEditorState extends State<MovementEditor> {
             fitValue: true,
           ),
         if (type != 'income' &&
+            !isCreditCard(source) &&
             (type != 'expense' || !isFeeExemptCategory(category)))
           DebtDetailRow(
             theme: t,
@@ -13187,16 +13372,25 @@ class _MovementEditorState extends State<MovementEditor> {
     }
   }
 
-  void pickDateTime(BuildContext context) {
+  Future<void> pickDateTime(BuildContext context) async {
     final parsed = parseMovementDate(date);
     final initial = parsed.millisecondsSinceEpoch == 0
         ? DateTime.now()
         : parsed;
-    showModernDateTimePicker(
-      context,
+    final picked = await pickModernDate(
+      context: context,
       theme: widget.app.theme,
       initial: initial,
-      onSelected: changeMovementDate,
+    );
+    if (!mounted || picked == null) return;
+    changeMovementDate(
+      DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        initial.hour,
+        initial.minute,
+      ),
     );
   }
 
@@ -13227,32 +13421,27 @@ class _MovementEditorState extends State<MovementEditor> {
     final accounts = widget.app.usableAccounts(includeCredit: true).where((a) {
       final id = a['id']?.toString() ?? '';
       if (id == except) return false;
-      if (isCreditCard(a) && type == 'income') return false;
-      if (type == 'transfer' &&
-          except.isNotEmpty &&
-          isCreditCard(widget.app.accountById(accountId)) &&
-          (isCreditCard(a) ||
-              a['currency'] != widget.app.accountById(accountId)?['currency'] ||
-              (!allowsDirectCreditAdvance(widget.app.accountById(accountId)!) &&
-                  a['provider'] != 'UBII')))
-        return false;
-      if (isCreditCard(a) &&
-          type == 'transfer' &&
-          a['currency'] != widget.app.accountById(accountId)?['currency'])
-        return false;
-      return true;
+      return canSelectMovementAccount(a, sourceId: except);
     }).toList();
+    final orderedAccounts = [
+      ...accounts.where((a) => !isCreditCard(a)),
+      ...accounts.where(isCreditCard),
+    ];
     showModernActionSheet(
       context,
-      title: 'Selecciona cuenta',
-      actions: accounts
+      title: except.isEmpty && accounts.any(isCreditCard)
+          ? 'Cuentas y tarjetas'
+          : 'Selecciona cuenta',
+      actions: orderedAccounts
           .map(
             (a) => ModernSheetAction(
               icon: CupertinoIcons.creditcard_fill,
               logoProvider: a['provider']?.toString(),
               selected: a['id']?.toString() == selected,
               title: accountPrimaryName(a),
-              subtitle: accountSecondaryName(a),
+              subtitle: isCreditCard(a)
+                  ? 'Tarjeta de crédito · ${accountSecondaryName(a)}'
+                  : accountSecondaryName(a),
               onPressed: () => onSelect(a['id']?.toString() ?? ''),
             ),
           )
@@ -13348,6 +13537,7 @@ class _MovementEditorState extends State<MovementEditor> {
   }
 
   double operationFeeForSave(Map<String, dynamic> source) {
+    if (isCreditCard(source)) return 0;
     if (type == 'expense' && source['currency'] == 'USD') {
       if (isFeeExemptCategory(category)) return 0;
       return widget.movement?['accountId'] == accountId
@@ -13475,7 +13665,9 @@ class _MovementEditorState extends State<MovementEditor> {
     }
     if (type == 'transfer') {
       final target = app.accountById(targetId);
-      if (target == null || targetId == accountId) {
+      if (target == null ||
+          targetId == accountId ||
+          !canSelectMovementAccount(target, sourceId: accountId)) {
         showModernNotice(
           context,
           title: 'Cuenta destino',
@@ -14023,14 +14215,14 @@ Widget elegantEntrance(Widget child, {int index = 0}) {
   return softEntrance(
     child,
     offsetY: index == 0 ? 8 : 4,
-    duration: const Duration(milliseconds: 180),
+    duration: RialMotion.control,
   );
 }
 
 Widget softEntrance(
   Widget child, {
   double offsetY = 8,
-  Duration duration = const Duration(milliseconds: 180),
+  Duration duration = RialMotion.control,
 }) {
   return Builder(
     builder: (context) {
@@ -14044,7 +14236,7 @@ Widget softEntrance(
       return TweenAnimationBuilder<double>(
         tween: Tween<double>(begin: 0, end: 1),
         duration: duration,
-        curve: Curves.easeOutCubic,
+        curve: RialMotion.curve,
         child: RepaintBoundary(child: child),
         builder: (context, value, child) => Transform.translate(
           offset: Offset(0, offsetY * (1 - value)),
@@ -14688,11 +14880,13 @@ class PrimaryActionButton extends StatelessWidget {
     required this.theme,
     required this.onPressed,
     required this.label,
+    this.bottomMargin = 8,
   });
 
   final RTheme theme;
   final VoidCallback onPressed;
   final String label;
+  final double bottomMargin;
 
   @override
   Widget build(BuildContext context) {
@@ -14701,7 +14895,7 @@ class PrimaryActionButton extends StatelessWidget {
       child: Container(
         constraints: const BoxConstraints(minHeight: 48),
         alignment: Alignment.center,
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: EdgeInsets.only(bottom: bottomMargin),
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         decoration: BoxDecoration(
           color: theme.accent,
@@ -14854,10 +15048,8 @@ class AppSwitch extends StatelessWidget {
     return GestureDetector(
       onTap: () => onChanged(!value),
       child: AnimatedContainer(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 180),
-        curve: Curves.easeInOutCubic,
+        duration: RialMotion.duration(context, RialMotion.control),
+        curve: RialMotion.curve,
         width: 66,
         height: 38,
         padding: const EdgeInsets.all(4),
@@ -14869,10 +15061,8 @@ class AppSwitch extends StatelessWidget {
           ),
         ),
         child: AnimatedAlign(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
-          curve: Curves.easeInOutCubic,
+          duration: RialMotion.duration(context, RialMotion.control),
+          curve: RialMotion.curve,
           alignment: value ? Alignment.centerRight : Alignment.centerLeft,
           child: Container(
             width: 30,
@@ -15241,6 +15431,11 @@ String accountPrimaryName(Map<String, dynamic> account) {
         : '$bank ($label)';
   }
   if (label.isNotEmpty) return label;
+  final storedName = account['name']?.toString().trim() ?? '';
+  if (account['provider'] == 'WALLY' &&
+      const {'wallytech', 'wally tech'}.contains(storedName.toLowerCase())) {
+    return 'Wally';
+  }
   return account['name']?.toString().trim().isNotEmpty == true
       ? account['name'].toString()
       : shortProviderName(account['provider']?.toString() ?? '');

@@ -42,6 +42,16 @@ void linkCreditCardPayment(
       .where((a) => a['id'] == movement['accountId'])
       .firstOrNull;
   if (isCreditCard(source)) {
+    if (movement['type'] == 'expense') {
+      // A purchase on a credit card has no bank-account commission. Older
+      // editors may still carry hidden fee fields when the source changes.
+      movement['feeAmount'] = 0.0;
+      movement['feeMode'] = 'none';
+      movement['feeTreatment'] = 'deducted';
+      movement.remove('feeUnit');
+      movement.remove('feePercent');
+      movement.remove('paymentMethod');
+    }
     throw const FormatException(
       'Selecciona una cuenta bancaria para pagar la tarjeta.',
     );
@@ -230,13 +240,6 @@ void validateCreditMovement(
       );
     }
     if (withdrawal &&
-        target?['provider'] != 'UBII' &&
-        !allowsDirectCreditAdvance(source!)) {
-      throw const FormatException(
-        'Esta tarjeta no tiene avances directos habilitados.',
-      );
-    }
-    if (withdrawal &&
         (movement['exchangeInput'] != 'received' ||
             movement['feeTreatment'] != 'deducted')) {
       throw const FormatException(
@@ -320,6 +323,26 @@ extension _CreditCardActions on _RialAppState {
       );
       return;
     }
+    final linked = sources
+        .where((a) => a['id'] == card['creditPaymentAccountId'])
+        .firstOrNull;
+    void openPayment(Map<String, dynamic> source) => openMovementEditor(
+      context,
+      defaultType: 'transfer',
+      defaultAccountId: source['id'].toString(),
+      defaultTargetAccountId: card['id'].toString(),
+      defaultDescription: 'Abono a ${accountPrimaryName(card)}',
+      defaultAmount: math.min(
+        creditDebt(card),
+        numberValue(card['creditMinimumDue']) > 0
+            ? numberValue(card['creditMinimumDue'])
+            : creditDebt(card),
+      ),
+    );
+    if (linked != null) {
+      openPayment(linked);
+      return;
+    }
     showModernActionSheet(
       context,
       title: 'Pagar desde',
@@ -333,19 +356,7 @@ extension _CreditCardActions on _RialAppState {
             ),
             icon: CupertinoIcons.creditcard,
             logoProvider: source['provider']?.toString(),
-            onPressed: () => openMovementEditor(
-              context,
-              defaultType: 'transfer',
-              defaultAccountId: source['id'].toString(),
-              defaultTargetAccountId: card['id'].toString(),
-              defaultDescription: 'Abono a ${accountPrimaryName(card)}',
-              defaultAmount: math.min(
-                creditDebt(card),
-                numberValue(card['creditMinimumDue']) > 0
-                    ? numberValue(card['creditMinimumDue'])
-                    : creditDebt(card),
-              ),
-            ),
+            onPressed: () => openPayment(source),
           ),
       ],
     );
@@ -353,8 +364,13 @@ extension _CreditCardActions on _RialAppState {
 }
 
 class HomeCreditCardsSection extends StatelessWidget {
-  const HomeCreditCardsSection({super.key, required this.app});
+  const HomeCreditCardsSection({
+    super.key,
+    required this.app,
+    this.edgeToEdge = false,
+  });
   final _RialAppState app;
+  final bool edgeToEdge;
 
   @override
   Widget build(BuildContext context) {
@@ -364,20 +380,25 @@ class HomeCreditCardsSection extends StatelessWidget {
       key: const ValueKey('home-credit-cards'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionHeader(
-          theme: app.theme,
-          title: 'Tarjetas de crédito',
-          action: 'Ver todas',
-          onAction: () =>
-              app.pushPage(context, (_) => CreditCardsPage(app: app)),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: edgeToEdge ? 18 : 0),
+          child: SectionHeader(
+            theme: app.theme,
+            title: 'Tarjetas de crédito',
+            action: 'Ver todas',
+            onAction: () =>
+                app.pushPage(context, (_) => CreditCardsPage(app: app)),
+          ),
         ),
         LayoutBuilder(
           builder: (context, constraints) {
+            final contentWidth = constraints.maxWidth - (edgeToEdge ? 36 : 0);
             final width = cards.length == 1
-                ? math.min(268.0, constraints.maxWidth)
-                : math.min(268.0, constraints.maxWidth * .78);
+                ? math.min(268.0, contentWidth)
+                : math.min(268.0, contentWidth * .78);
             return SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.symmetric(horizontal: edgeToEdge ? 18 : 0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -385,7 +406,8 @@ class HomeCreditCardsSection extends StatelessWidget {
                     if (i > 0) const SizedBox(width: 12),
                     Semantics(
                       button: true,
-                      label: 'Abrir ${accountPrimaryName(cards[i])}',
+                      label:
+                          'Abrir ${shortProviderName(cards[i]['provider']?.toString() ?? '')}',
                       child: PressFeedback(
                         key: ValueKey('home-credit-${cards[i]['id']}'),
                         onTap: () => app.pushPage(
@@ -401,6 +423,7 @@ class HomeCreditCardsSection extends StatelessWidget {
                             account: cards[i],
                             app: app,
                             compact: true,
+                            showCompactTerms: false,
                           ),
                         ),
                       ),
@@ -432,67 +455,7 @@ class CreditCardsPage extends StatelessWidget {
   const CreditCardsPage({super.key, required this.app});
   final _RialAppState app;
   @override
-  Widget build(BuildContext context) {
-    final cards = app.maps('accounts').where(isCreditCard).toList();
-    return CupertinoPageScaffold(
-      backgroundColor: app.theme.bg,
-      navigationBar: RialNavigationBar(
-        transitionBetweenRoutes: false,
-        middle: const Text('Tarjetas de crédito'),
-        trailing: CircleTool(
-          theme: app.theme,
-          icon: CupertinoIcons.plus,
-          label: 'Agregar tarjeta',
-          onTap: () => app.openCreditEditor(context),
-        ),
-      ),
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(18),
-          children: [
-            if (cards.isEmpty) ...[
-              const SizedBox(height: 36),
-              Icon(
-                CupertinoIcons.creditcard,
-                size: 52,
-                color: app.theme.accent,
-              ),
-              const SizedBox(height: 20),
-              Text(
-                'Tus tarjetas, en un solo lugar',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: app.theme.ink,
-                  fontSize: 23,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 24),
-              PrimaryActionButton(
-                theme: app.theme,
-                label: 'Agregar tarjeta',
-                onPressed: () => app.openCreditEditor(context),
-              ),
-            ],
-            for (final card in cards)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 20),
-                child: PressFeedback(
-                  onTap: () => app.pushPage(
-                    context,
-                    (_) => CreditCardDetailPage(
-                      app: app,
-                      cardId: card['id'].toString(),
-                    ),
-                  ),
-                  child: CreditCardFace(card: card, app: app),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => CreditWalletView(app: app);
 }
 
 class CreditCardDetailPage extends StatefulWidget {
@@ -521,17 +484,21 @@ class _CreditCardDetailPageState extends State<CreditCardDetailPage> {
         ),
       );
     final currency = card['currency'].toString();
-    final movements = sortedMovements(app.maps('movements')).where((m) {
-      final date = parseMovementDate(m['date']?.toString());
-      return (m['accountId'] == widget.cardId ||
-              m['targetAccountId'] == widget.cardId) &&
-          date.year == month.year &&
-          date.month == month.month;
-    }).toList();
+    final movements = sortedMovements(
+      app.maps('movements').where((m) {
+        if (m['accountId'] != widget.cardId &&
+            !(m['type'] == 'transfer' &&
+                m['targetAccountId'] == widget.cardId)) {
+          return false;
+        }
+        final date = parseMovementDate(m['date']?.toString());
+        return date.year == month.year && date.month == month.month;
+      }).toList(),
+    );
     double sum(bool payments) => movements
         .where(
           (m) => payments
-              ? m['targetAccountId'] == widget.cardId
+              ? m['type'] == 'transfer' && m['targetAccountId'] == widget.cardId
               : m['accountId'] == widget.cardId,
         )
         .fold(
@@ -545,19 +512,24 @@ class _CreditCardDetailPageState extends State<CreditCardDetailPage> {
       backgroundColor: t.bg,
       navigationBar: RialNavigationBar(
         transitionBetweenRoutes: false,
-        middle: Text(accountPrimaryName(card)),
+        middle: Text(shortProviderName(card['provider']?.toString() ?? '')),
         trailing: CircleTool(
           theme: t,
           icon: CupertinoIcons.ellipsis,
           label: 'Opciones de tarjeta',
           onTap: () => showModernActionSheet(
             context,
-            title: accountPrimaryName(card),
+            title: shortProviderName(card['provider']?.toString() ?? ''),
             actions: [
               ModernSheetAction(
                 title: 'Editar tarjeta',
                 icon: CupertinoIcons.pencil,
                 onPressed: () => app.openCreditEditor(context, card: card),
+              ),
+              ModernSheetAction(
+                title: 'Detalles y ajustes',
+                icon: CupertinoIcons.slider_horizontal_3,
+                onPressed: () => setState(() => showDetails = !showDetails),
               ),
               ModernSheetAction(
                 title: 'Eliminar tarjeta',
@@ -581,202 +553,329 @@ class _CreditCardDetailPageState extends State<CreditCardDetailPage> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 18, 18, 32),
-              children: [
-                CreditCardFace(card: card, app: app),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(
-                      child: AccountQuickActionButton(
-                        theme: t,
-                        label: 'Pagar',
-                        icon: CupertinoIcons.arrow_down,
-                        color: t.income,
-                        onTap: () => app.payCreditCard(context, card),
+            child: CustomScrollView(
+              key: const ValueKey('credit-detail-scroll'),
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 32),
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      SliverList.list(
+                        children: [
+                          CreditCardFace(card: card, app: app),
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _CreditRoundAction(
+                                  key: const ValueKey('credit-action-pay'),
+                                  theme: t,
+                                  label: 'Pagar',
+                                  icon: CupertinoIcons.arrow_down,
+                                  color: t.income,
+                                  onTap: () => app.payCreditCard(context, card),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _CreditRoundAction(
+                                  key: const ValueKey('credit-action-consume'),
+                                  theme: t,
+                                  label: 'Consumo',
+                                  icon: CupertinoIcons.arrow_up,
+                                  color: t.expense,
+                                  onTap: () => app.openMovementEditor(
+                                    context,
+                                    defaultAccountId: widget.cardId,
+                                    lockAccount: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _CreditRoundAction(
+                                  key: const ValueKey('credit-action-edit'),
+                                  theme: t,
+                                  label: 'Editar',
+                                  icon: CupertinoIcons.pencil,
+                                  color: t.accent,
+                                  onTap: () =>
+                                      app.openCreditEditor(context, card: card),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (showDetails) ...[
+                            const SizedBox(height: 16),
+                            SecondaryActionButton(
+                              key: const ValueKey('credit-detail-hide'),
+                              theme: t,
+                              label: 'Ocultar detalles',
+                              onPressed: () =>
+                                  setState(() => showDetails = false),
+                            ),
+                            const SizedBox(height: 16),
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                final actions = [
+                                  AccountQuickActionButton(
+                                    key: const ValueKey(
+                                      'credit-detail-change-limit',
+                                    ),
+                                    theme: t,
+                                    label: 'Actualizar límite',
+                                    icon: CupertinoIcons.arrow_up_circle,
+                                    color: t.accent,
+                                    onTap: () => app.changeCreditLimit(
+                                      context,
+                                      widget.cardId,
+                                    ),
+                                  ),
+                                  AccountQuickActionButton(
+                                    key: const ValueKey(
+                                      'credit-detail-advance',
+                                    ),
+                                    theme: t,
+                                    label: 'Recarga / avance',
+                                    icon: CupertinoIcons.arrow_right_arrow_left,
+                                    color: t.accent,
+                                    onTap: () =>
+                                        app.withdrawCredit(context, card),
+                                  ),
+                                ];
+                                // Both labels must remain readable when the screen is
+                                // narrow or the user increases the system font size.
+                                if (constraints.maxWidth <
+                                    MediaQuery.textScalerOf(context)
+                                        .scale(340)) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: actions,
+                                  );
+                                }
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: actions[0]),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: actions[1]),
+                                  ],
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            if (isIndexedCredit(card)) ...[
+                              DebtDetailRow(
+                                theme: t,
+                                label: 'Deuda en UVC',
+                                value: app.hideAmounts
+                                    ? '••••'
+                                    : formatNumberTruncated(
+                                        indexedCreditUnits(card)
+                                            .abs()
+                                            .toDouble(),
+                                        decimals: 8,
+                                      ),
+                              ),
+                              DebtDetailRow(
+                                theme: t,
+                                label: 'Disponible en UVC',
+                                value: app.hideAmounts
+                                    ? '••••'
+                                    : formatNumberTruncated(
+                                        indexedCreditAvailableUnits(card)
+                                            .toDouble(),
+                                        decimals: 8,
+                                      ),
+                              ),
+                              DebtDetailRow(
+                                theme: t,
+                                label: card['creditIndexSource'] == 'BCV'
+                                    ? 'IDI BCV'
+                                    : 'Último IDI guardado',
+                                value: compactDecimal(
+                                  numberValue(card['creditIndex']),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Valoración al ${formatDate(DateTime.parse(card['creditIndexDate'].toString()))}. No incluye intereses no registrados.',
+                                key: const ValueKey(
+                                  'credit-detail-valuation-note',
+                                ),
+                                style: TextStyle(
+                                  color: t.muted,
+                                  fontSize: 12,
+                                  height: 1.4,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              SecondaryActionButton(
+                                key: const ValueKey(
+                                  'credit-detail-update-statement',
+                                ),
+                                theme: t,
+                                label: 'Actualizar estado de cuenta',
+                                onPressed: () =>
+                                    app.openCreditEditor(context, card: card),
+                              ),
+                              const SizedBox(height: 20),
+                            ],
+                            DebtDetailRow(
+                              key: const ValueKey('credit-detail-limit'),
+                              theme: t,
+                              label: 'Límite',
+                              value: app.secureMoney(
+                                numberValue(card['creditLimit']),
+                                currency,
+                              ),
+                            ),
+                            DebtDetailRow(
+                              theme: t,
+                              label: 'Mínimo pendiente',
+                              value: app.secureMoney(
+                                math.min(
+                                  creditDebt(card),
+                                  numberValue(card['creditMinimumDue']),
+                                ),
+                                currency,
+                              ),
+                            ),
+                            DebtDetailRow(
+                              theme: t,
+                              label: 'Próximo corte',
+                              value: formatDate(
+                                nextCardDate(
+                                  numberValue(card['cutDay']).toInt(),
+                                  DateTime.now(),
+                                ),
+                              ),
+                            ),
+                            DebtDetailRow(
+                              theme: t,
+                              label: 'Fecha de pago',
+                              value: formatDate(
+                                nextCardDate(
+                                  numberValue(card['dueDay']).toInt(),
+                                  DateTime.now(),
+                                ),
+                              ),
+                            ),
+                            BankShortcutButton(app: app, account: card),
+                          ],
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              CircleTool(
+                                theme: t,
+                                icon: CupertinoIcons.chevron_left,
+                                label: 'Mes anterior',
+                                onTap: () => setState(
+                                  () => month = DateTime(
+                                    month.year,
+                                    month.month - 1,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: PressFeedback(
+                                  key: const ValueKey('credit-month-picker'),
+                                  onTap: pickCardMonth,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            calendarMonthTitle(month),
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: t.ink,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Icon(
+                                          CupertinoIcons.chevron_down,
+                                          color: t.muted,
+                                          size: 12,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              CircleTool(
+                                theme: t,
+                                icon: CupertinoIcons.chevron_right,
+                                label: 'Mes siguiente',
+                                onTap: () => setState(
+                                  () => month = DateTime(
+                                    month.year,
+                                    month.month + 1,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _CreditMonthTotal(
+                                  key: const ValueKey('credit-month-payments'),
+                                  theme: t,
+                                  label: 'Abonos',
+                                  value: app.secureMoney(sum(true), currency),
+                                  color: t.income,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _CreditMonthTotal(
+                                  key: const ValueKey(
+                                    'credit-month-consumption',
+                                  ),
+                                  theme: t,
+                                  label: 'Consumos',
+                                  value: app.secureMoney(sum(false), currency),
+                                  color: t.expense,
+                                ),
+                              ),
+                            ],
+                          ),
+                          SectionHeader(theme: t, title: 'Movimientos'),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: AccountQuickActionButton(
-                        theme: t,
-                        label: 'Consumo',
-                        icon: CupertinoIcons.arrow_up,
-                        color: t.expense,
-                        onTap: () => app.openMovementEditor(
-                          context,
-                          defaultAccountId: widget.cardId,
-                          lockAccount: true,
+                      if (movements.isEmpty)
+                        SliverToBoxAdapter(
+                          child: EmptyCard(
+                            theme: t,
+                            text: 'Sin movimientos este mes',
+                          ),
+                        )
+                      else
+                        SliverList.builder(
+                          key: const ValueKey('credit-detail-history'),
+                          itemCount: movements.length,
+                          itemBuilder: (_, index) => MovementTile(
+                            key: ValueKey(
+                              'credit-history-${movements[index]['id']}',
+                            ),
+                            app: app,
+                            movement: movements[index],
+                            showBcv: true,
+                          ),
                         ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SecondaryActionButton(
-                  theme: t,
-                  label: showDetails
-                      ? 'Ocultar detalles'
-                      : 'Detalles de la tarjeta',
-                  onPressed: () => setState(() => showDetails = !showDetails),
-                ),
-                if (showDetails) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: AccountQuickActionButton(
-                          theme: t,
-                          label: 'Actualizar límite',
-                          icon: CupertinoIcons.arrow_up_circle,
-                          color: t.accent,
-                          onTap: () =>
-                              app.changeCreditLimit(context, widget.cardId),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: AccountQuickActionButton(
-                          theme: t,
-                          label: 'Recarga / avance',
-                          icon: CupertinoIcons.arrow_right_arrow_left,
-                          color: t.accent,
-                          onTap: () => app.withdrawCredit(context, card),
-                        ),
-                      ),
                     ],
                   ),
-                  if (isIndexedCredit(card)) ...[
-                    DebtDetailRow(
-                      theme: t,
-                      label: 'Deuda en UVC',
-                      value: app.hideAmounts
-                          ? '••••'
-                          : formatNumberTruncated(
-                              indexedCreditUnits(card).abs().toDouble(),
-                              decimals: 8,
-                            ),
-                    ),
-                    DebtDetailRow(
-                      theme: t,
-                      label: 'Disponible en UVC',
-                      value: app.hideAmounts
-                          ? '••••'
-                          : formatNumberTruncated(
-                              indexedCreditAvailableUnits(card).toDouble(),
-                              decimals: 8,
-                            ),
-                    ),
-                    DebtDetailRow(
-                      theme: t,
-                      label: card['creditIndexSource'] == 'BCV'
-                          ? 'IDI BCV'
-                          : 'Último IDI guardado',
-                      value: compactDecimal(numberValue(card['creditIndex'])),
-                    ),
-                    Text(
-                      'Valoración al ${formatDate(DateTime.parse(card['creditIndexDate'].toString()))}. No incluye intereses no registrados.',
-                      style: TextStyle(
-                        color: t.muted,
-                        fontSize: 12,
-                        height: 1.4,
-                      ),
-                    ),
-                    SecondaryActionButton(
-                      theme: t,
-                      label: 'Actualizar estado de cuenta',
-                      onPressed: () =>
-                          app.openCreditEditor(context, card: card),
-                    ),
-                  ],
-                  DebtDetailRow(
-                    theme: t,
-                    label: 'Límite',
-                    value: app.secureMoney(
-                      numberValue(card['creditLimit']),
-                      currency,
-                    ),
-                  ),
-                  DebtDetailRow(
-                    theme: t,
-                    label: 'Mínimo pendiente',
-                    value: app.secureMoney(
-                      math.min(
-                        creditDebt(card),
-                        numberValue(card['creditMinimumDue']),
-                      ),
-                      currency,
-                    ),
-                  ),
-                  DebtDetailRow(
-                    theme: t,
-                    label: 'Próximo corte',
-                    value: formatDate(
-                      nextCardDate(
-                        numberValue(card['cutDay']).toInt(),
-                        DateTime.now(),
-                      ),
-                    ),
-                  ),
-                  DebtDetailRow(
-                    theme: t,
-                    label: 'Fecha de pago',
-                    value: formatDate(
-                      nextCardDate(
-                        numberValue(card['dueDay']).toInt(),
-                        DateTime.now(),
-                      ),
-                    ),
-                  ),
-                  BankShortcutButton(app: app, account: card),
-                ],
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    CircleTool(
-                      theme: t,
-                      icon: CupertinoIcons.chevron_left,
-                      label: 'Mes anterior',
-                      onTap: () => setState(
-                        () => month = DateTime(month.year, month.month - 1),
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        calendarMonthTitle(month),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: t.ink,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    CircleTool(
-                      theme: t,
-                      icon: CupertinoIcons.chevron_right,
-                      label: 'Mes siguiente',
-                      onTap: () => setState(
-                        () => month = DateTime(month.year, month.month + 1),
-                      ),
-                    ),
-                  ],
                 ),
-                const SizedBox(height: 12),
-                DebtDetailRow(
-                  theme: t,
-                  label: 'Abonos',
-                  value: app.secureMoney(sum(true), currency),
-                ),
-                DebtDetailRow(
-                  theme: t,
-                  label: 'Consumos',
-                  value: app.secureMoney(sum(false), currency),
-                ),
-                SectionHeader(theme: t, title: 'Movimientos'),
-                if (movements.isEmpty)
-                  EmptyCard(theme: t, text: 'Sin movimientos este mes'),
-                for (final movement in movements)
-                  MovementTile(app: app, movement: movement, showBcv: true),
               ],
             ),
           ),
@@ -784,6 +883,125 @@ class _CreditCardDetailPageState extends State<CreditCardDetailPage> {
       ),
     );
   }
+
+  void pickCardMonth() {
+    final now = DateTime.now();
+    final months = <DateTime>{DateTime(now.year, now.month), month};
+    for (final movement in widget.app.maps('movements')) {
+      if (movement['accountId'] != widget.cardId &&
+          movement['targetAccountId'] != widget.cardId)
+        continue;
+      final date = parseMovementDate(movement['date']?.toString());
+      months.add(DateTime(date.year, date.month));
+    }
+    for (var i = 1; i <= 12; i++) months.add(DateTime(now.year, now.month - i));
+    final sorted = months.toList()..sort((a, b) => b.compareTo(a));
+    showModernActionSheet(
+      context,
+      title: 'Mes de movimientos',
+      actions: [
+        for (final value in sorted)
+          ModernSheetAction(
+            title: calendarMonthTitle(value),
+            icon: CupertinoIcons.calendar,
+            selected: value.year == month.year && value.month == month.month,
+            onPressed: () => setState(() => month = value),
+          ),
+      ],
+    );
+  }
+}
+
+class _CreditRoundAction extends StatelessWidget {
+  const _CreditRoundAction({
+    super.key,
+    required this.theme,
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+  final RTheme theme;
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    child: PressFeedback(
+      onTap: onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: theme.card,
+              border: Border.all(color: theme.border),
+            ),
+            child: Icon(icon, color: color, size: 24),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: theme.ink,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _CreditMonthTotal extends StatelessWidget {
+  const _CreditMonthTotal({
+    super.key,
+    required this.theme,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+  final RTheme theme;
+  final String label, value;
+  final Color color;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: RialSurface.control(theme),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: TextStyle(
+              color: theme.ink,
+              fontSize: 19,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class CreditCardEditor extends StatefulWidget {
@@ -807,11 +1025,20 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
   final index = TextEditingController();
   final uvcDebt = TextEditingController(),
       uvcAvailable = TextEditingController();
+  final uvcLimit = TextEditingController();
+  final wizardScroll = ScrollController();
+  int wizardStep = 0;
+  String paymentAccountId = '';
+  Map<String, dynamic>? reviewDraft;
   bool indexLoading = false;
   bool _uvcAmountsEdited = false;
   bool _minimumEdited = false;
+  bool _debtEdited = false;
+  bool _limitEdited = false;
   DateTime indexDate = DateTime.now();
   int cutDay = 15, dueDay = 30;
+
+  void changeCreditDraft(VoidCallback change) => setState(change);
   @override
   void initState() {
     super.initState();
@@ -827,6 +1054,7 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
       design = card['cardDesign']?.toString() ?? 'auto';
       basis = card['creditBasis']?.toString() ?? 'nominal';
       cashAdvance = card['creditCashAdvance'] == true;
+      paymentAccountId = card['creditPaymentAccountId']?.toString() ?? '';
       index.text = card['creditIndex']?.toString() ?? '';
       indexDate =
           DateTime.tryParse(card['creditIndexDate']?.toString() ?? '') ??
@@ -884,9 +1112,11 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
       index,
       uvcDebt,
       uvcAvailable,
+      uvcLimit,
     ]) {
       c.dispose();
     }
+    wizardScroll.dispose();
     super.dispose();
   }
 
@@ -921,10 +1151,14 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
                 ? 'Opcional'
                 : '0,00',
             onChanged: (_) => setState(() {
-              if (controller == uvcDebt || controller == uvcAvailable) {
+              if (controller == uvcDebt ||
+                  controller == uvcAvailable ||
+                  controller == uvcLimit) {
                 _uvcAmountsEdited = true;
               }
               if (controller == minimum) _minimumEdited = true;
+              if (controller == debt) _debtEdited = true;
+              if (controller == limit) _limitEdited = true;
             }),
             inputFormatters: controller == lastFour
                 ? [
@@ -941,6 +1175,7 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
         ],
       ),
     );
+    if (widget.cardId == null) return buildCreationWizard(input);
     return CupertinoPageScaffold(
       backgroundColor: t.bg,
       navigationBar: RialNavigationBar(
@@ -980,6 +1215,9 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
                         : -parseAmount(debt.text),
                     'lastFour': lastFour.text,
                     'cardholderName': holder.text,
+                    'creditMinimumDue': parseAmount(minimum.text),
+                    'cutDay': cutDay,
+                    'dueDay': dueDay,
                   },
                 ),
                 const SizedBox(height: 20),
@@ -1076,6 +1314,7 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
                 input('Nombre personalizado (opcional)', label),
                 input('Titular de la tarjeta (opcional)', holder),
                 input('Últimos 4 dígitos (opcional)', lastFour),
+                paymentAccountField(),
                 OptionField(
                   theme: t,
                   label: 'Moneda',
@@ -1149,12 +1388,22 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
                             ),
                           ),
                         ),
-                        CircleTool(
-                          theme: t,
-                          icon: CupertinoIcons.refresh,
-                          label: 'Actualizar IDI',
-                          onTap: () => unawaited(loadIndex(force: true)),
-                        ),
+                        if (indexLoading)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            child: RialLoadingIndicator(
+                              color: t.accent,
+                              size: 24,
+                              semanticsLabel: 'Consultando UVC',
+                            ),
+                          )
+                        else
+                          CircleTool(
+                            theme: t,
+                            icon: CupertinoIcons.refresh,
+                            label: 'Actualizar IDI',
+                            onTap: () => unawaited(loadIndex(force: true)),
+                          ),
                       ],
                     ),
                   ),
@@ -1230,8 +1479,38 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
     );
   }
 
-  void save() {
+  Map<String, dynamic> buildCreditDraft() {
     final old = widget.app.accountById(widget.cardId ?? '');
+    if (widget.cardId == null && currency != 'VES') {
+      throw const FormatException(
+        'Las nuevas tarjetas se registran en bolívares.',
+      );
+    }
+    if (widget.cardId == null && basis == 'uvc') {
+      final approved = _creditDecimal(uvcLimit.text, 'Límite UVC');
+      final owed = _creditDecimal(uvcDebt.text, 'Deuda UVC');
+      if (approved <= Decimal.zero || owed < Decimal.zero || owed > approved) {
+        throw const FormatException('Revisa el límite y la deuda en UVC.');
+      }
+      uvcAvailable.text = (approved - owed).toString();
+      uvcDebt.text = owed.toString();
+    }
+    final eligible = creditPaymentAccounts(widget.app, currency);
+    if (widget.cardId == null &&
+        eligible.isNotEmpty &&
+        !eligible.any((a) => a['id'] == paymentAccountId)) {
+      throw const FormatException(
+        'Elige la cuenta bancaria desde la que pagarás la tarjeta.',
+      );
+    }
+    if (paymentAccountId.isNotEmpty &&
+        !eligible.any((a) => a['id'] == paymentAccountId)) {
+      if (old?['creditPaymentAccountId'] != paymentAccountId) {
+        throw const FormatException(
+          'Selecciona una cuenta de pago disponible y de la misma moneda.',
+        );
+      }
+    }
     final card = <String, dynamic>{
       ...?old,
       'kind': 'credit',
@@ -1243,6 +1522,7 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
       'cardDesign': design,
       'creditBasis': basis,
       'creditCashAdvance': design != 'bnc-soytechno' && cashAdvance,
+      'creditPaymentAccountId': paymentAccountId,
       if (basis == 'uvc') ...{
         'creditIndex': index.text,
         'creditIndexDate': DateTime(
@@ -1253,72 +1533,111 @@ class _CreditCardEditorState extends State<CreditCardEditor> {
       },
       'lastFour': lastFour.text.trim(),
       'cardholderName': holder.text.trim(),
-      'creditLimit': moneyRound(parseAmount(limit.text)),
-      'balance': numberValue(old?['balance']) > 0 && parseAmount(debt.text) == 0
+      'creditLimit':
+          old != null &&
+              !_limitEdited &&
+              basis == (old['creditBasis'] ?? 'nominal')
+          ? old['creditLimit']
+          : moneyRound(parseAmount(limit.text)),
+      'balance': old != null && !_debtEdited && basis != 'uvc'
+          ? old['balance']
+          : numberValue(old?['balance']) > 0 && parseAmount(debt.text) == 0
           ? numberValue(old?['balance'])
           : -moneyRound(parseAmount(debt.text)),
-      'creditMinimumDue': moneyRound(parseAmount(minimum.text)),
+      'creditMinimumDue': old != null && !_minimumEdited
+          ? old['creditMinimumDue']
+          : moneyRound(parseAmount(minimum.text)),
       'currency': currency,
       'cutDay': cutDay,
       'dueDay': dueDay,
       'maintenanceEnabled': false,
       'bankAccountType': '',
     };
-    try {
-      if (basis == 'uvc') {
-        if (indexLoading)
-          throw const FormatException(
-            'Espera a que termine la consulta del IDI.',
-          );
-        if (!_minimumEdited && isIndexedCredit(old)) {
-          card['creditMinimumDue'] = old!['creditMinimumDue'];
-        }
-        if (!_uvcAmountsEdited && isIndexedCredit(old)) {
-          // Cosmetic edits must preserve the live ledger, including refreshes
-          // or payments that occurred while this editor was open.
-          for (final key in [
-            'creditLimit',
-            'balance',
-            'creditIndex',
-            'creditIndexDate',
-          ]) {
-            card[key] = old![key];
-          }
-          refreshIndexedCreditBalance(card);
-        } else {
-          setCreditUvcAmounts(card, uvcDebt.text, uvcAvailable.text);
-        }
-        if (widget.app.officialCreditIndex != null) {
-          applyOfficialCreditIndex(
-            card,
-            ((widget.app.state['creditIndexQuotes'] as List?) ?? [])
-                .whereType<Map>()
-                .map((q) => Map<String, dynamic>.from(q))
-                .toList(),
-            DateTime.now(),
-          );
-        }
-      }
-      if (parseAmount(debt.text) < 0)
-        throw const FormatException('La deuda no puede ser negativa.');
-      validateCreditAccount(card);
-      if (old != null &&
-          old['currency'] != currency &&
-          widget.app
-              .maps('movements')
-              .any(
-                (m) =>
-                    m['accountId'] == old['id'] ||
-                    m['targetAccountId'] == old['id'],
-              )) {
+    if (basis == 'uvc') {
+      if (indexLoading)
         throw const FormatException(
-          'Una tarjeta con movimientos conserva su moneda.',
+          'Espera a que termine la consulta del IDI.',
+        );
+      if (!_minimumEdited && isIndexedCredit(old)) {
+        card['creditMinimumDue'] = old!['creditMinimumDue'];
+      }
+      if (!_uvcAmountsEdited && isIndexedCredit(old)) {
+        // Cosmetic edits must preserve the live ledger, including refreshes
+        // or payments that occurred while this editor was open.
+        for (final key in [
+          'creditLimit',
+          'balance',
+          'creditIndex',
+          'creditIndexDate',
+        ]) {
+          card[key] = old![key];
+        }
+        refreshIndexedCreditBalance(card);
+      } else {
+        setCreditUvcAmounts(card, uvcDebt.text, uvcAvailable.text);
+      }
+      if (widget.app.officialCreditIndex != null) {
+        applyOfficialCreditIndex(
+          card,
+          ((widget.app.state['creditIndexQuotes'] as List?) ?? [])
+              .whereType<Map>()
+              .map((q) => Map<String, dynamic>.from(q))
+              .toList(),
+          creditIndexDay(DateTime.now()),
+        );
+      }
+    }
+    if (parseAmount(debt.text) < 0)
+      throw const FormatException('La deuda no puede ser negativa.');
+    validateCreditAccount(card);
+    if (old != null &&
+        old['currency'] != currency &&
+        widget.app
+            .maps('movements')
+            .any(
+              (m) =>
+                  m['accountId'] == old['id'] ||
+                  m['targetAccountId'] == old['id'],
+            )) {
+      throw const FormatException(
+        'Una tarjeta con movimientos conserva su moneda.',
+      );
+    }
+    return card;
+  }
+
+  void save() {
+    try {
+      if (widget.cardId == null && (wizardStep != 3 || reviewDraft == null)) {
+        final draft = buildCreditDraft();
+        setState(() {
+          reviewDraft = Map<String, dynamic>.from(draft);
+          wizardStep = 3;
+        });
+        scrollWizardToTop();
+        return;
+      }
+      // Persist the exact reviewed values. A subsequent official index update
+      // will use the ordinary ledger refresh, rather than silently changing
+      // the terms between the review and its confirmation.
+      final card = widget.cardId == null
+          ? Map<String, dynamic>.from(reviewDraft!)
+          : buildCreditDraft();
+      validateCreditAccount(card);
+      if (widget.cardId == null &&
+          creditPaymentAccounts(widget.app, 'VES').isNotEmpty &&
+          !creditPaymentAccounts(
+            widget.app,
+            'VES',
+          ).any((a) => a['id'] == card['creditPaymentAccountId'])) {
+        throw const FormatException(
+          'La cuenta de pago ya no está disponible. Vuelve y selecciónala.',
         );
       }
       widget.app.saveAccount(
         card,
         editingId: widget.cardId,
-        unitsProvided: basis == 'uvc',
+        unitsProvided: card['creditBasis'] == 'uvc',
       );
       Navigator.pop(context);
     } on FormatException catch (e) {

@@ -1158,9 +1158,10 @@ class _BudgetPlanEditorPageState extends State<BudgetPlanEditorPage> {
         ),
         const SizedBox(height: 28),
         AnimatedSwitcher(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
+          duration: RialMotion.duration(context, RialMotion.control),
+          switchInCurve: RialMotion.curve,
+          // Step titles must never be painted on top of the previous title.
+          layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
           child: Align(
             key: ValueKey(step),
             alignment: Alignment.centerLeft,

@@ -10,6 +10,8 @@ bool isCreditWithdrawal(
     isCreditCard(source) &&
     target != null &&
     !isCreditCard(target) &&
+    target['kind'] != 'benefit' &&
+    target['provider'] != 'CESTATICKET' &&
     source!['currency'] == target['currency'];
 
 bool allowsDirectCreditAdvance(Map<String, dynamic> card) =>
@@ -241,18 +243,13 @@ extension _CreditTermsActions on _RialAppState {
 
   void withdrawCredit(BuildContext context, Map<String, dynamic> card) {
     final targets = usableAccounts()
-        .where(
-          (a) =>
-              a['currency'] == card['currency'] &&
-              !isCestaticketFood(a) &&
-              (allowsDirectCreditAdvance(card) || a['provider'] == 'UBII'),
-        )
+        .where((a) => isCreditWithdrawal(card, a))
         .toList();
     if (targets.isEmpty) {
       showModernNotice(
         context,
         title: 'Cuenta de destino',
-        message: 'Agrega una cuenta Ubii de la misma moneda. Para registrar un avance directo, confirma su disponibilidad en las condiciones de la tarjeta.',
+        message: 'Agrega una cuenta de la misma moneda para registrar el dinero que recibiste desde esta tarjeta.',
       );
       return;
     }
@@ -267,7 +264,7 @@ extension _CreditTermsActions on _RialAppState {
             logoProvider: target['provider']?.toString(),
             subtitle: target['provider'] == 'UBII'
                 ? 'Recarga realizada en Ubii'
-                : 'Avance realizado',
+                : 'Transferencia realizada',
             onPressed: () => openMovementEditor(
               context,
               defaultType: 'transfer',
@@ -276,7 +273,7 @@ extension _CreditTermsActions on _RialAppState {
               lockAccount: true,
               defaultDescription: target['provider'] == 'UBII'
                   ? 'Recarga Ubii'
-                  : 'Avance de efectivo',
+                  : 'Transferencia desde tarjeta',
             ),
           ),
       ],

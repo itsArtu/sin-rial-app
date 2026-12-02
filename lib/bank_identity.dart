@@ -71,7 +71,8 @@ class AccountIdentitySurface extends StatelessWidget {
                       colors: design?.colors ?? [t.elevated, t.card],
                     ),
                   ),
-                  child: CustomPaint(
+                  child: BankCardArtwork(
+                    design: design?.id ?? 'generic',
                     painter: _BankCardPattern(design?.id ?? 'generic', ink),
                     child: Stack(
                       fit: StackFit.expand,

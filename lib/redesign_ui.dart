@@ -1,5 +1,28 @@
 part of 'main.dart';
 
+class HomeBalancesCarousel extends StatelessWidget {
+  const HomeBalancesCarousel({super.key, required this.app});
+  final _RialAppState app;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    key: const PageStorageKey('home-balances-scroll'),
+    scrollDirection: Axis.horizontal,
+    physics: const BouncingScrollPhysics(),
+    // Inset the cards, not the viewport: the next balance continues to the
+    // screen edge instead of being cut off inside the page's side margin.
+    padding: const EdgeInsets.symmetric(horizontal: 18),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        BalanceGroupCard(app: app, currency: 'VES'),
+        const SizedBox(width: 12),
+        BalanceGroupCard(app: app, currency: 'USD'),
+      ],
+    ),
+  );
+}
+
 class RetainedTabTransition extends StatefulWidget {
   const RetainedTabTransition({
     super.key,
@@ -14,23 +37,18 @@ class RetainedTabTransition extends StatefulWidget {
 
 class _RetainedTabTransitionState extends State<RetainedTabTransition>
     with SingleTickerProviderStateMixin {
-  late final AnimationController motion =
-      AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 220),
-        value: 1,
-      )..addStatusListener((status) {
-        if (status == AnimationStatus.completed && mounted) {
-          setState(() => previous = null);
-        }
-      });
+  late final AnimationController motion = AnimationController(
+    vsync: this,
+    value: 1,
+  )..addStatusListener(_onMotionStatus);
   final visited = <int>{};
   final pages = <int, Widget>{};
-  int? previous;
+  late int shown;
 
   @override
   void initState() {
     super.initState();
+    shown = widget.index;
     visited.add(widget.index);
     pages[widget.index] = widget.children[widget.index];
   }
@@ -38,18 +56,55 @@ class _RetainedTabTransitionState extends State<RetainedTabTransition>
   @override
   void didUpdateWidget(covariant RetainedTabTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Keep hidden tabs mounted, but only refresh their data when revisited.
+    // Cache the requested page, without painting it over the page leaving.
     pages[widget.index] = widget.children[widget.index];
     if (oldWidget.index == widget.index) return;
-    visited.add(widget.index);
-    previous = oldWidget.index;
+    _goToRequested();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     if (MediaQuery.disableAnimationsOf(context)) {
+      shown = widget.index;
+      visited.add(shown);
       motion.value = 1;
-      previous = null;
-    } else {
-      motion.forward(from: 0);
     }
   }
+
+  void _goToRequested() {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      shown = widget.index;
+      visited.add(shown);
+      motion.value = 1;
+    } else if (shown == widget.index) {
+      // Reversing a fast tap restores the currently painted page smoothly.
+      _fadeIn();
+    } else if (motion.status != AnimationStatus.reverse) {
+      motion.animateBack(
+        0,
+        duration: RialMotion.tabExit * motion.value,
+        curve: Curves.easeInCubic,
+      );
+    }
+  }
+
+  void _onMotionStatus(AnimationStatus status) {
+    if (!mounted || status != AnimationStatus.dismissed) return;
+    // Swap only at zero opacity. Hidden tabs stay mounted with stable keys,
+    // but there is never a frame with text from two tabs painted together.
+    setState(() {
+      shown = widget.index;
+      visited.add(shown);
+    });
+    _fadeIn();
+  }
+
+  void _fadeIn() => motion.animateTo(
+    1,
+    duration: RialMotion.tabEnter * (1 - motion.value),
+    curve: RialMotion.curve,
+  );
 
   @override
   void dispose() {
@@ -58,54 +113,32 @@ class _RetainedTabTransitionState extends State<RetainedTabTransition>
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      for (var i = 0; i < widget.children.length; i++)
-        if (visited.contains(i))
-          Offstage(
-            key: ValueKey('retained-tab-$i'),
-            offstage: i != widget.index && i != previous,
-            child: TickerMode(
-              enabled: i == widget.index,
-              child: ExcludeFocus(
-                excluding: i != widget.index,
-                child: ExcludeSemantics(
-                  excluding: i != widget.index,
-                  child: IgnorePointer(
-                    ignoring: i != widget.index,
-                    child: AnimatedBuilder(
-                      animation: motion,
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: motion,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        for (var i = 0; i < widget.children.length; i++)
+          if (visited.contains(i))
+            Offstage(
+              key: ValueKey('retained-tab-$i'),
+              offstage: i != shown,
+              child: TickerMode(
+                enabled: i == shown && i == widget.index,
+                child: ExcludeFocus(
+                  excluding: i != shown || i != widget.index,
+                  child: ExcludeSemantics(
+                    excluding: i != shown || i != widget.index,
+                    child: IgnorePointer(
+                      ignoring: i != shown || i != widget.index,
                       child: RepaintBoundary(child: pages[i]!),
-                      builder: (context, child) {
-                        final progress = Curves.easeOutQuart.transform(
-                          motion.value,
-                        );
-                        return Opacity(
-                          opacity: i == widget.index
-                              ? progress
-                              : (i == previous
-                                    ? 1 -
-                                          Curves.easeInQuad.transform(
-                                            motion.value,
-                                          )
-                                    : 0),
-                          child: Transform.translate(
-                            offset: Offset(
-                              0,
-                              i == widget.index ? 4 * (1 - progress) : 0,
-                            ),
-                            child: child,
-                          ),
-                        );
-                      },
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-    ],
+      ],
+    ),
   );
 }
 
@@ -154,10 +187,11 @@ class AppPillSelector extends StatelessWidget {
                   child: PressFeedback(
                     onTap: () => onChanged(item.value),
                     child: AnimatedContainer(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
+                      duration: RialMotion.duration(
+                        context,
+                        RialMotion.control,
+                      ),
+                      curve: RialMotion.curve,
                       constraints: const BoxConstraints(minHeight: 44),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -325,7 +359,7 @@ class _LoadingArcPainter extends CustomPainter {
 }
 
 Color homeHeaderColor(RTheme theme) =>
-    Color.lerp(theme.bg, theme.accent, theme.dark ? .26 : .10)!;
+    Color.lerp(theme.bg, theme.accent, theme.dark ? .28 : .10)!;
 
 class HomeWidgetsButton extends StatelessWidget {
   const HomeWidgetsButton({super.key, required this.app});

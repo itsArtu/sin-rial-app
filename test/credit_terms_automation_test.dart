@@ -81,10 +81,11 @@ void main() {
       expect(app.accountById('ubii')['balance'], 0);
       expect(() => app.saveMovement(topup(100, 101)), throwsFormatException);
       expect(() => app.saveMovement(topup(100, 0)), throwsFormatException);
-      expect(
-        () => app.saveMovement(topup(100, 99)..['targetAccountId'] = 'b'),
-        throwsFormatException,
-      );
+      app.saveMovement(topup(100, 99)..['targetAccountId'] = 'b');
+      expect(creditDebt(app.accountById('credit')), 100);
+      expect(app.accountById('b')['balance'], 199);
+      expect(app.movementById('topup')['feeAmount'], 1);
+      expect(movementDebitAmount(app.movementById('topup')), 100);
       await tester.pumpAndSettle();
     },
   );
